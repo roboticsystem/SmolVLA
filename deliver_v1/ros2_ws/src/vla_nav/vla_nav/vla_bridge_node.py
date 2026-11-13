@@ -105,7 +105,9 @@ class VLABridge(Node):
         a = np.array([msg.angle_min + i * msg.angle_increment for i in range(n)])
         order = np.argsort(((a + np.pi) % (2 * np.pi)) - np.pi)
         r = np.asarray(msg.ranges, dtype=np.float32)[order]
-        self.last_scan = np.where(np.isfinite(r), r, 12.0)
+        # vendor 驱动对无效点发布 0.0（非 inf）：不滤会被服务端急停
+        # （d_front=0<0.26）与 surf_dist 假停靠吞掉。口径同离线分析 >0.05。
+        self.last_scan = np.where(np.isfinite(r) & (r > 0.05), r, 12.0)
 
     def _odom(self, msg: Odometry):
         p = msg.pose.pose.position

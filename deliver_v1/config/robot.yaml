@@ -22,7 +22,7 @@ camera:
   #   水平镜像（MV.py 同款 flip）→ bearing_deg 直接当逆时针角用（现行为）；
   #   mirror=false 表示相机未镜像 → 取相反数。核验法：目标放画面右半，
   #   看 hier 日志里 plan 模式的 w 方向是否朝目标转（转反了就翻转此开关）。
-  mirror: true               # ⚠ 待现场核验（2026-11-02 占位，与既有 lidar_at 行为一致）
+  mirror: false              # 2026-11-13 现场核验定值（三重证据：口述右前方+相机bearing+16°+激光回波簇；实时闭环 w<0 朝目标）
   # ⚠ 仿真相机地面测距的饱和下限 = f*cam_h/(H - H/2)；真机内参不同，
   #   饱和点不同，用 calibrate_camera.py 算出后填到下面备查：
   mono_range_floor_m: 0.15   # 2026-10-13 实测 @640×480（f=463, cam_h=0.08）：低于此距离以激光为准

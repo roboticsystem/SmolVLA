@@ -34,7 +34,13 @@ class OdomNode(Node):
         self.create_subscription(LaserScan, "/scan", self.on_scan, 10)
         self.create_subscription(Twist, "/cmd_out", self.on_cmd, 10)
         self.create_timer(0.05, self.tick)          # 20 Hz 位姿更新
-        self.get_logger().info("odom_node 启动（编码器 + 扫描匹配，无 IMU）")
+        # P18（2026-11-04）：骨架扫描匹配按索引逐束比距离，对 120 束重采样无
+        # 统计意义（同一索引的束随噪声跳 ±5cm），实测只会给位姿加抖动。
+        # hier 的世界坐标记忆 TTL 仅 25 步（2.5s），死推漂移可忽略 → 默认关闭。
+        self.declare_parameter("use_scan_match", False)
+        self.use_scan_match = bool(self.get_parameter("use_scan_match").value)
+        self.get_logger().info(
+            "odom_node 启动（死推积分，无 IMU；扫描匹配=%s）" % self.use_scan_match)
 
     def on_cmd(self, msg: Twist):
         self.last_twist = msg
@@ -44,6 +50,9 @@ class OdomNode(Node):
 
         TODO(真机)：换成 ICP 或相关性扫描匹配（CSM），并按 D6 噪声调参。
         """
+        if not self.use_scan_match:
+            self.prev_scan = msg.ranges[:]
+            return
         cur = [r for r in msg.ranges if 0.15 < r < 12.0]
         if self.prev_scan is not None and cur:
             dx, dy = self._match_translation(self.prev_scan, cur)
