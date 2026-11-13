@@ -102,6 +102,7 @@ class ControlNode(Node):
         self.v_min = float(self.get_parameter("v_min_rev").value)
         self.pwm_per_v = float(self.get_parameter("pwm_per_v").value)
         self.pwm_per_w = float(self.get_parameter("pwm_per_w").value)
+        self.pwm_cap = int(self.get_parameter("pwm_cap").value)
         self.blend_w = float(self.get_parameter("blend_w_max").value)
         self.min_pwm = int(self.get_parameter("min_move_pwm").value)
         self.watchdog = float(self.get_parameter("watchdog_s").value)
@@ -131,6 +132,13 @@ class ControlNode(Node):
         import time
         v = max(self.v_min, min(self.v_max, msg.linear.x))
         w = max(-self.w_max, min(self.w_max, msg.angular.z))
+        # 域差下 VLA 搜索层会输出 v≈0.03 的怠速指令：pwm≈3.7 恰好越过
+        # min_move_pwm=3 → 轮子永不停。低于 0.05 m/s 一律视为停车指令
+        # （对齐 align_v=0.08 / v_cruise=0.16，不影响正常动作）。
+        if abs(v) < 0.05:
+            v = 0.0
+        if abs(w) < 0.05:
+            w = 0.0
         with self._lock:
             self._last_cmd = (v, w)
             self._last_t = time.monotonic()

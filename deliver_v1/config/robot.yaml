@@ -86,6 +86,7 @@ inference:
 
 hier:
   # P18 分层混合「可见即规划，不可见即模型」（infer_server --policy hier 读取）。
+  w_plan_max: 0.90           # T4 着地发现：高速对准旋转→运动模糊→检出丢失；真机限速保检出连续性
   # 缺省值 = 仿真 E20 最优配置（SweepDetDock(use_plan=True)），改动需在
   # exp_plan.yaml P18 登记后按试次结果调整。
   v_cruise: 0.16             # 扫描巡航速度
@@ -97,7 +98,7 @@ hier:
   emergency: 0.26            # 前向急停距离（±28° 内激光最小值）
   scan_arc: 4.71             # 转够此弧度(rad)未检出 → 前进换观测点（1.5π）
   relocate_steps: 25         # 换观测点持续步数
-  mem_ttl: 25                # 短期记忆步数（世界坐标检测记忆）
+  mem_ttl: 0                 # T3 着地发现：真机 odom（帧差）漂移 → 世界坐标记忆追幻影；真机关记忆，纯视觉
   dock_win: 0.9              # 表面距进入此范围 → 末段停靠逻辑
   dock_target: 0.25          # 停靠目标表面距（判据 0.30 内留余量）
   dock_k: 0.8                # 末段速度比例
