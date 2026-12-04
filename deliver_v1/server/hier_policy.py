@@ -88,7 +88,14 @@ class HierRealPolicy:
         self.dock_target = float(c.get("dock_target", 0.25))
         self.dock_k = float(c.get("dock_k", 0.8))
         self.align_tol_deg = float(c.get("align_tol_deg", 6.0))
-        self.align_v = float(c.get("align_v", 0.08))
+        # 2026-11-18 R2 末段死锁（真机 2 试次 FAIL 的量化归因）：
+        # control_node 死区 0.10 会把 v<0.10 一律归零，而 align_v=0.08 与
+        # dock 分支的 (surf-0.25)*0.8 在 surf∈[0.25,0.375] 时都 ≤0.10 →
+        # 车在盒侧 0.35 m 处「只转不走」（R2 尾部 62% 步为 v=0.08 w=-0.90）。
+        # 修复：末段最小有效速度 v_min_move（必须 > 车侧死区），align_v 同步
+        # 抬到同一量级。仿真走 baselines.SweepDetDock，不受影响（E20 口径不变）。
+        self.align_v = float(c.get("align_v", 0.13))
+        self.v_min_move = float(c.get("v_min_move", 0.12))
         self.align_max_steps = int(c.get("align_max_steps", 12))
         self.front_half_deg = float(c.get("front_half_deg", 28.0))
         self.mirror = bool(mirror)
@@ -228,7 +235,11 @@ class HierRealPolicy:
                 dist = min(dist, surf) if dist < 11.0 else surf
             # 停靠对准方位：surf 即在该方位测得，激光命中点方位 ≈ 色块方位
             v, w = self._act_hit(pose, scan, ang_ccw, dist, wpos, surf)
-            if dist <= self.stop_eps:                 # 视觉确认到达 → 闩锁保持
+            # 到达闩锁（2026-11-18 P18 R7）：原阈值 stop_eps=0.14，但车实际
+            # 停在 0.30 m（正是成功率判据）时不锁 → 盒子滑出视野 → 回落
+            # search 把车开走（用户口述「停一下就走开了」）。改为正式判据
+            # 0.30 m + 3 cm 测距余量，锁 30 步（≈20 s）。
+            if dist <= max(self.stop_eps, 0.30 + 0.03):
                 self._arrived_until = self._t + 30
         elif search_action is not None:
             self.mode = "search"
@@ -258,8 +269,13 @@ class HierRealPolicy:
                 # 修复：前向最近障碍就在目标方位（±14°）且距离与目标表面距
                 # 一致（±7cm）→ 判「前面是目标」，保持 plan 动作（dock 会在
                 # 0.25 m 停）；真障碍（方位/距离不吻合）仍照常急停旋避。
-                tgt_front = (hit is not None and abs(ang_ccw) <= 14.0 and
-                             np.isfinite(surf) and abs(surf - d_front) < 0.07)
+                # 修复 2026-11-18（P18 R7 现场）：原判据还要求 |ang|<=14°，
+                # 但车从侧前方逼近时目标 bbox 会偏到 20~30°，豁免失效 →
+                # 到 0.3 m 即被急停尾巴旋走（用户口述「停一下就走开」）。
+                # 现只要求「前向扇区最近点 = 目标表面距」（±7 cm 一致），
+                # 角度不再设限：真障碍的距离与目标方位表面距不会吻合。
+                tgt_front = (hit is not None and np.isfinite(surf) and
+                             abs(surf - d_front) < 0.07)
                 if not tgt_front:
                     v = 0.0
                     w = self.scan_dir * self.w_max * 0.9
@@ -277,11 +293,16 @@ class HierRealPolicy:
         if np.isfinite(surf) and surf <= self.dock_win:
             if abs(ang_ccw) > self.align_tol_deg and self._align_n < self.align_max_steps:
                 self._align_n += 1
-                return self.align_v, float(np.clip(self.k_ang * math.radians(ang_ccw),
-                                                   -self.w_plan_max, self.w_plan_max))
+                # 对准同时前进，但已接近停靠点时只转不走（防撞盒）。
+                va = self.align_v if (not np.isfinite(surf) or
+                                      surf > self.dock_target + 0.08) else 0.0
+                return va, float(np.clip(self.k_ang * math.radians(ang_ccw),
+                                         -self.w_plan_max, self.w_plan_max))
             self._align_n = 0
             v = float(np.clip((surf - self.dock_target) * self.dock_k,
                               0.0, self.v_max))
+            if 0.0 < v < self.v_min_move:      # 末段死锁修复：抬到死区以上
+                v = self.v_min_move
             return v, float(np.clip(self.k_ang * math.radians(ang_ccw),
                                     -self.w_plan_max, self.w_plan_max))
         # 中段：局部绕障规划给航向（弧度 CCW）；规划失败回退直冲（同 _act_hit）

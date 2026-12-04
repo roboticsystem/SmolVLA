@@ -220,6 +220,90 @@ experiments:
       该矩阵是 54 格的正交实验，需在主线收口后统一跑。
       注意：**LoRA / waypoint-PID 两条路径在本仓库尚无实现**，需先补代码。
 
+  - id: E2b-hparam
+    name: 微调超参敏感性（学习率 / 动作 chunk / 步数预算）
+    status: done
+    registered: 2026-12-01
+    motivation: >
+      `E13_参考论文对照与欠账清单.md` §5.3 要求方法章给出超参取值依据与敏感性表
+      （论文2 §5.5 的 h / τ 表格式）。此前只有范式三档（E2-paradigm）与
+      chunk 1 vs 50（E2-action-repr），**没有学习率敏感性**，也没有 chunk 中点与
+      训练步数预算的敏感性 —— α / γ / λ_id 之外，lr 与 chunk 的取值依据处于空白。
+    variables:
+      lr: [5e-5, 1e-4, 2e-4]
+      chunk: [10, 50]
+      steps: [5000, 10000]
+      fixed: {data: export/nav_detf.h5, batch: 8, mode: expert,
+              det_features: 4 维单帧（档位 none）, train_seed: 0}
+    arms:
+      - base:    {lr: 1e-4, chunk: 50, steps: 10000}   # 代码漂移对照（重跑基线）
+      - lr5e5:   {lr: 5e-5, chunk: 50, steps: 10000}
+      - lr2e4:   {lr: 2e-4, chunk: 50, steps: 10000}
+      - chunk10: {lr: 1e-4, chunk: 10, steps: 10000}
+      - steps5k: {lr: 1e-4, chunk: 50, steps: 5000}
+    endpoints:
+      primary: SR（200 回合，seed 9000+37·ep，max_steps 200，calib）
+      secondary: [SPL, NE, mae_after（开环）, 训练墙钟]
+    analysis: >
+      每格与 base 在同回合集上做配对精确 McNemar（n=200），Holm 校正（族 m=4）。
+      同时报 base 与存储锚点 24.5% / 同码新评 21.5% 的差，用作代码漂移量。
+    decision: >
+      某超参在给定档位内与 base 无显著差异 → 论文写「该超参在本任务上不敏感」
+      并给区间（而不是只报一个取值）；显著更差 → 记为稳定性上界，方法章写明取值理由。
+    outcome: >
+      已完成（2026-12-02，export/e2b/eval200.json + export/e2b/stats200.json）。
+      等预算 10 000 步、标定域 200 回合、同一回合集：lr=5e-5 23.5%、lr=2e-4 21.5%、
+      2 000 步 base 19.5%；两两精确 McNemar p = 0.256–0.597，bootstrap 区间全跨 0
+      ⇒ 学习率在 5e-5–2e-4 内不敏感，论文只报 1e-4 并注明该区间无显著差异。
+      另澄清一个口径陷阱：训练内置评测是「默认域 5 回合 / max_steps=400」的看门狗，
+      与论文口径（标定域 200 回合 / 200 步）结论可完全相反 —— 2 000 步模型在标定域
+      19.5%、默认域 0 ⇒ 对预算敏感的是跨域泛化，不是域内拟合。
+
+  - id: E7-cpu-proxy
+    name: 板载前代理（ARM64 CPU）延迟 / 吞吐 / INT8 保真度 + 算子归因
+    status: done
+    registered: 2026-12-01
+    motivation: >
+      板载实测需 RDK-X3 + 地平线 OpenExplorer（`developer.horizon.ai` 不可达）。
+      本机为 aarch64（与 Cortex-A53 同为 ARM64），可做「CPU 代理」回答上板前的
+      **结构性**问题：4 层 × 1 步学生能否在纯 CPU 上维持 10 Hz；权重量化在
+      ONNX CPU EP 上的真实覆盖率与保真度。
+    variables:
+      student: {layers: 4, steps: 1, teacher: 16 层 × 10 步}
+      runtime: [onnxruntime CPU EP × 1 线程, onnxruntime CPU EP × 4 线程]
+      precision: [FP32, 动态 INT8（weight-only, per-channel）]
+    endpoints:
+      primary: 端到端 mean/p95 延迟与等效频率
+      secondary: [图体积, 与 FP32 的余弦相似度, 按 op_type 的耗时占比]
+    decision: 无论结果均记录，并显式标注「非板载实测」。
+    outcome: >
+      已完成（2026-12-01，export/e7_cpu_proxy/bench.json、op_profile.json）。
+      4 线程端到端 **684.8 ms（p95 847.6，1.46 Hz）**，距 10 Hz 差 6.8 倍 ⇒ 纯 CPU 后端
+      不满足控制频率，BPU 是硬需求。INT8 收益全部落在去噪图（9.5→4.7 ms，−50.5%，
+      余弦 0.999941；体积 100.8→26.2 MiB），前缀图 **零提速**（549.5→549.7 ms）——
+      根因是 ORT 在含 NonZero/ScatterND 的视觉塔子图上 shape inference 失败，
+      126 个 MatMul 仅量化 1 个。算子归因：前缀图 Gemm 67.5% / MatMul 11.3% / Softmax 3.0%
+      ⇒ 优化应落在稠密 GEMM（减层、降分辨率、定点化），而非注意力结构。
+      另修两处导出阻塞（CumSum(bool)、ScatterND 类型不一致），已固化进脚本。
+
+  - id: E1b-n40
+    name: 定位噪声敏感度扩样本（n=40/格，Wilson CI）
+    status: done
+    registered: 2026-12-01
+    motivation: 旧表 10 回合/格的 CI 宽达 ±13 pp，σ 阈值判断不稳。
+    variables:
+      sigma: [0, 0.02, 0.05, 0.1]
+      layouts: [lab, apartment, corridor, s_corridor, classroom]
+      policy: geodesic（无学习成分，误差只来自位姿）
+      episodes: 40/格（seed 9000+37·ep，与主结果同源）
+    endpoints: {primary: SR（Wilson 95% CI）, secondary: [SPL, NE, 碰撞]}
+    outcome: >
+      已完成（export/pose_sensitivity_n40.md）。σ=0.02 m 时五个布局全部显著下降
+      （lab −10.0 / classroom −17.5 / apartment −37.5 / corridor −40.0 / s_corridor −52.5 pp）；
+      损失呈「一次塌陷 + 饱和」（apartment 100→62.5→27.5→25.0；corridor 100→60→37.5→37.5）。
+      ⇒ 真机定位误差若不做到 2 cm 量级，导航指标无法自证；多房间/窄通道对位姿误差的敏感度
+      是单房间的 2–3 倍。
+
   - id: E3-migration
     name: 跨任务跨域迁移（A2：机械臂域 → 导航域）
     status: blocked_design
@@ -451,7 +535,8 @@ experiments:
       SR 从 21.5% 提升到 ≥30%（兑现 E13 上界 47.4% 的约 1/3~1/2）。
     variables:
       arm: ft_bev10k（同轨迹重提 nav_bev.h5 + 10k 步训练，协议同 E12/E13）
-      feature: [tgt 4 维当前帧槽] ++ [bev 48 维证据网格] = 52 维
+      feature: >
+        tgt 4 维当前帧槽 ++ bev 48 维证据网格 = 52 维
         （DET_DIM["bev"]=52；bev 网格编码**指令相关目标**证据，
         指令不指目标时 tgt=[0,0,0,0]，bev 为主要信号）
       memory: PolarBEV 类（与 TargetMemory 同接口 reset/update/query；

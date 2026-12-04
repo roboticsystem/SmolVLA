@@ -40,7 +40,7 @@ from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Twist
 
 STATE_DIM = 32          # 与训练一致（max_state_dim）
-SERVER = "http://10.252.18.70:8000/infer"   # 服务器侧推理地址（热点网段入口；若 NAT 只转发 22，见 README_Spark 隧道方案）
+SERVER = "http://10.23.69.242:8000/infer"   # 服务器侧推理地址（本机 enP7s7，2026-11-18 实测可达；IP 变了优先用 -p server:= 覆盖）
 TIMEOUT_S = 1.0         # 实测服务端 ~0.5 s/请求（4090），0.35 会全部超时进 degraded
 
 
@@ -107,7 +107,17 @@ class VLABridge(Node):
         r = np.asarray(msg.ranges, dtype=np.float32)[order]
         # vendor 驱动对无效点发布 0.0（非 inf）：不滤会被服务端急停
         # （d_front=0<0.26）与 surf_dist 假停靠吞掉。口径同离线分析 >0.05。
-        self.last_scan = np.where(np.isfinite(r) & (r > 0.05), r, 12.0)
+        r = np.where(np.isfinite(r) & (r > 0.05), r, 12.0)
+        # D6 无效码 0.15（2026-11-18 P18 现场实测）：约 26% 的束被填成
+        # 0.15 且成对出现（邻束 1~5 m），会让 surf_dist(±9°) 与急停扇区
+        # 恒取 0.15 → 末段判「贴脸」v=0（原地小幅转）+ 急停旋避。
+        # 判据：贴最小值且邻 ±2 束中必有一束 >0.6 m → 孤立近点，置无效。
+        # 真实近障（连续多束都近）不会被误删。
+        if r.size >= 5:
+            near = r <= 0.16
+            far_nb = np.max(np.stack([np.roll(r, k) for k in (-2, -1, 1, 2)]), axis=0)
+            r = np.where(near & (far_nb > 0.6), 12.0, r)
+        self.last_scan = r
 
     def _odom(self, msg: Odometry):
         p = msg.pose.pose.position

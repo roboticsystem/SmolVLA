@@ -23,7 +23,7 @@ def generate_launch_description():
         Node(**common, executable="control_node",
              parameters=[{"port": "/dev/ttyS3", "baud": 115200,
                           "pwm_per_v": 123.2, "pwm_per_w": 7.64,
-                          "pwm_cap": 25, "invert_turn": False,
+                          "pwm_cap": 25, "invert_turn": True,
                           "blend_w_max": 1.0, "watchdog_s": 0.5}]),
         Node(**common, executable="vla_bridge_node",
              parameters=[{"server": "http://10.23.69.242:8000/infer",

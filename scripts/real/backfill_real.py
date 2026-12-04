@@ -45,18 +45,22 @@ def load_cfg(path):
     cam = cfg.get("camera", {})
     hfov = float(cam.get("hfov_deg", 69.4))
     cam_h = float(cam.get("cam_h", 0.08))
-    return refs, tol, overrides, hfov, cam_h, use_refs
+    # 相机俯角（2026-11-18 P18 标定）：C70 实装下俯 ~7.6°，地平线不在画面
+    # 中心而在 h/2 + f*tan(pitch)。此前按 horizon=h/2 算，1.0 m 的红盒被
+    # 估成 0.373 m（差 2.7 倍），逼近速度被压到 v≈0.10 → 原地转圈。
+    pitch = float(cam.get("pitch_deg", 0.0))
+    return refs, tol, overrides, hfov, cam_h, use_refs, pitch
 
 
 def detect_blobs_bboxes(img_bgr, refs, tol, overrides, hfov_deg, cam_h,
-                        min_px=150, max_range=12.0):
+                        min_px=150, max_range=12.0, pitch_deg=0.0):
     """真机 HSV 检测（perception_smoke.detect_blobs 的扩展版：带 bbox + 每色容差）。
 
     Returns list[dict]: color, bbox(x,y,w,h), bearing_deg, d_mono_m
     """
     h, w = img_bgr.shape[:2]
     f = (w / 2.0) / np.tan(np.deg2rad(hfov_deg) / 2.0)
-    horizon = h / 2.0
+    horizon = h / 2.0 + f * np.tan(np.deg2rad(pitch_deg))
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
     out = []
     for name, ref in refs.items():
@@ -115,9 +119,9 @@ def main():
                     help="与训练 meta 的 det_features_mode 一致（ft_detf=none，4 维）")
     a = ap.parse_args()
 
-    refs_all, tol, overrides, hfov, cam_h, use_refs = load_cfg(a.config)
+    refs_all, tol, overrides, hfov, cam_h, use_refs, pitch = load_cfg(a.config)
     print(f"[config] 检测色={list(use_refs.keys())} tol={tol} 覆盖={overrides} "
-          f"hfov={hfov} cam_h={cam_h}")
+          f"hfov={hfov} cam_h={cam_h} pitch={pitch}")
 
     success_map = {}
     if a.success:
@@ -149,7 +153,8 @@ def main():
         for i in range(n):
             frame = imgs[i]                      # RGB（采集时已转）
             bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-            blobs = detect_blobs_bboxes(bgr, use_refs, tol, overrides, hfov, cam_h)
+            blobs = detect_blobs_bboxes(bgr, use_refs, tol, overrides, hfov, cam_h,
+                                        pitch_deg=pitch)
             dets = to_detections(blobs, lidar_beam_deg=lidar_at)
             ep = int(np.searchsorted(offs, i, side="right") - 1)
             det_buf[i] = features_from_dets(dets, instrs[ep], mode=a.det_mode)

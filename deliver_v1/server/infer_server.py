@@ -131,10 +131,10 @@ def make_handler(policy, data, meta, dev, project, detector="real", config=None,
         from sim.perception import features_from_dets  # noqa: F401  (handler 内使用)
         sys.path.insert(0, os.path.join(project, "scripts", "real"))
         import backfill_real as RP
-        _refs, _tol, _ovr, _hfov, _cam_h, use_refs = RP.load_cfg(config)
+        _refs, _tol, _ovr, _hfov, _cam_h, use_refs, _pitch = RP.load_cfg(config)
         print(f"[感知] 真机口径 detector=real：检测色={list(use_refs.keys())} "
               f"tol={_tol} 覆盖={_ovr} hfov={_hfov} cam_h={_cam_h} "
-              f"（robot.yaml: {config}）")
+              f"pitch={_pitch} （robot.yaml: {config}）")
         real_det = True
     elif use_det:
         from sim.perception import target_features  # 仿真口径（仅评测用）
@@ -189,6 +189,8 @@ def make_handler(policy, data, meta, dev, project, detector="real", config=None,
                     beam_step = 360.0 / max(1, len(scan))
 
                     def lidar_at(bdeg, _s=scan, _st=beam_step):
+                        if len(_s) == 0:      # 车侧 /scan 未就绪：返回 nan 而非 500
+                            return float("nan")
                         i = int(round((-bdeg) % 360.0 / _st)) % len(_s)
                         lo, hi = max(0, i - 1), min(len(_s), i + 2)
                         seg = _s[lo:hi]
@@ -196,7 +198,8 @@ def make_handler(policy, data, meta, dev, project, detector="real", config=None,
                         return float(seg.min()) if seg.size else float("nan")
 
                     blobs = RP.detect_blobs_bboxes(img_bgr, use_refs, _tol, _ovr,
-                                                   _hfov, _cam_h)
+                                                   _hfov, _cam_h,
+                                                   pitch_deg=_pitch)
                     dets = RP.to_detections(blobs, lidar_beam_deg=lidar_at)
                     dfeat = np.asarray(
                         features_from_dets(dets, instr, mode=det_mode), np.float32)
@@ -215,7 +218,7 @@ def make_handler(policy, data, meta, dev, project, detector="real", config=None,
                         b0 = max(cand, key=lambda z: z["n_px"])
                         _x, _y, _bw, _bh = b0["bbox"]
                         r1 = int(_y + _bh)
-                        if r1 >= img_bgr.shape[0] - 2:
+                        if r1 >= img_bgr.shape[0] - 2 and len(scan) > 0:
                             i0 = int(round((-b0["bearing_deg"]) % 360.0 / beam_step)) % len(scan)
                             seg = scan[max(0, i0 - 6):min(len(scan), i0 + 7)]
                             seg = seg[np.isfinite(seg) & (seg < 12.0)]

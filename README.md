@@ -52,7 +52,7 @@ SmolVLA/
 │   ├── deploy/                # ONNX 导出 / INT8 量化 / 基准 / 算子普查
 │   ├── experiments/           # E2/E5 扫描与多种子驱动
 │   ├── real/                  # E10 sim→real：真机数据回填 / 共训合并 / 受控评测 / 统计量导出
-│   └── stats/                 # Holm 多重比较校正
+│   └── stats/                 # Holm 多重比较校正 / 失败样本与 bootstrap 置信区间
 ├── ros2_ws/                   # ROS2 五节点（camera/lidar/odom/vla_bridge/control）
 ├── deliver/                   # 真机交付包（README/server/tools/config/ros2_ws/docs；模型不入库）
 ├── deliver_v1/                # 真机交付包 v1（server/tools/ros2_ws/models/ft_detf 统计量；权重不入库）
@@ -111,4 +111,5 @@ python deliver_v1/server/infer_server.py --project <本仓库根目录> \
 | `docs/02_平台说明/E1_仿真测试床说明.md` | 自建测试床设计与精度验证 |
 | `docs/03_结果与诊断/主创新A_诊断报告.md` | §4.1–4.26 全部实验与根因分析 |
 | `docs/03_结果与诊断/结果表_主创新A.md` | 表 1–8b，全部数字可复现 |
+| `docs/03_结果与诊断/E21_本机补充实验_2026-12.md` | E2b 微调超参敏感性 / E7 板载 CPU 代理 / E1b 定位噪声扩样本 |
 | `docs/04_部署/` | 端侧部署路线与可行性评估 |

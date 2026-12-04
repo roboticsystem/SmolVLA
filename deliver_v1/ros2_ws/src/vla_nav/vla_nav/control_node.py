@@ -132,12 +132,13 @@ class ControlNode(Node):
         import time
         v = max(self.v_min, min(self.v_max, msg.linear.x))
         w = max(-self.w_max, min(self.w_max, msg.angular.z))
-        # 域差下 VLA 搜索层会输出 v≈0.03 的怠速指令：pwm≈3.7 恰好越过
-        # min_move_pwm=3 → 轮子永不停。低于 0.05 m/s 一律视为停车指令
-        # （对齐 align_v=0.08 / v_cruise=0.16，不影响正常动作）。
-        if abs(v) < 0.05:
+        # 域差下 VLA 搜索层会输出 v≈0.03~0.08 的怠速指令：0.05 阈值时
+        # 0.05~0.08 穿透 → 0.08 m/s 永久爬行（2026-11-18 P2 实测）。低于
+        # 0.10 m/s 一律视为停车指令（align_v=0.08 会被归零：plan 对准分支
+        # 停靠窗口内本就应停；approach v=0.33 / 末段 ramp ≥0.16 不受影响）。
+        if abs(v) < 0.10:
             v = 0.0
-        if abs(w) < 0.05:
+        if abs(w) < 0.10:
             w = 0.0
         with self._lock:
             self._last_cmd = (v, w)

@@ -16,6 +16,12 @@ camera:
   fps: 30
   hfov_deg: 69.4             # 2026-10-13 实测：纸盒标定 f≈926px@1280×720（宽/高两法互证 <1%）
   cam_h: 0.08                # 2026-10-13 实测：镜头上沿 9cm / 下沿 7cm，光轴取 8cm
+  pitch_deg: 7.6             # 2026-11-18 P18 现场标定：相机下俯 → 地平线在
+                             # h/2 + f·tan(7.6°)（实测红盒 1.0 m 时 bbox 底沿
+                             # y=558@720，按 horizon=h/2 会算成 0.373 m）。
+                             # 若相机被重新扶正/调角，必须重标：把红盒放已知
+                             # 距离 d，pitch = atan(((r1 - h/2)·d/(f·cam_h) - 1)·f/d)⁻¹
+                             # 简式：horizon = r1 - f·cam_h/d，pitch = atan((horizon-h/2)/f)
   color_order: bgr           # OpenCV 默认；infer_server 会转 RGB 喂模型
   # ⚠ bearing 约定（P18 hier 必读，上板第一步按手册 §3 核验）：
   #   backfill 的 bearing_deg 以「画面右半为正」。mirror=true 表示采集链路
@@ -103,7 +109,11 @@ hier:
   dock_target: 0.25          # 停靠目标表面距（判据 0.30 内留余量）
   dock_k: 0.8                # 末段速度比例
   align_tol_deg: 6.0         # 末段对准容差
-  align_v: 0.08              # 末段对准速度
+  # 2026-11-18 R2 末段死锁：control_node 死区 0.10 把 v<0.10 全归零，而
+  # align_v=0.08 / dock 分支在 surf∈[0.25,0.375] 时 v≤0.10 → 车在盒侧
+  # 0.35 m 处只转不走（尾部 62% 步 = v0.08 w-0.90）。故抬到死区以上。
+  align_v: 0.13              # 末段对准速度（须 > control_node 死区 0.10）
+  v_min_move: 0.12           # 末段停靠最小前进速度（同上；仅 surf>dock_target 时生效）
   align_max_steps: 12        # 对准限步（不无限原地转）
 
 recording:

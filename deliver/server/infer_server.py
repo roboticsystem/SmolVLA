@@ -130,7 +130,7 @@ def make_handler(policy, data, meta, dev, project, detector="real", config=None)
         from sim.perception import features_from_dets  # noqa: F401  (handler 内使用)
         sys.path.insert(0, os.path.join(project, "scripts", "real"))
         import backfill_real as RP
-        _refs, _tol, _ovr, _hfov, _cam_h, use_refs = RP.load_cfg(config)
+        _refs, _tol, _ovr, _hfov, _cam_h, use_refs, _pitch = RP.load_cfg(config)
         print(f"[感知] 真机口径 detector=real：检测色={list(use_refs.keys())} "
               f"tol={_tol} 覆盖={_ovr} hfov={_hfov} cam_h={_cam_h} "
               f"（robot.yaml: {config}）")
@@ -178,7 +178,8 @@ def make_handler(policy, data, meta, dev, project, detector="real", config=None)
                         return float(seg.min()) if seg.size else float("nan")
 
                     blobs = RP.detect_blobs_bboxes(img_bgr, use_refs, _tol, _ovr,
-                                                   _hfov, _cam_h)
+                                                   _hfov, _cam_h,
+                                                   pitch_deg=_pitch)
                     dets = RP.to_detections(blobs, lidar_beam_deg=lidar_at)
                     dfeat = np.asarray(
                         features_from_dets(dets, instr, mode=det_mode), np.float32)
