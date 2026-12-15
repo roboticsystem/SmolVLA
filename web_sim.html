@@ -1,5 +1,5 @@
 <!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
-<title>SmolVLA 室内语义导航 · 仿真演示系统</title><style>
+<title>VLA 室内跟随摄像机器人 · 仿真演示系统</title><style>
 /* ============================================================
    视觉论点：测绘图纸 × 实验记录单。
    墨蓝图纸台面做 chrome，纸面白只留给 2D 户型图本身；
@@ -91,7 +91,7 @@ th{color:#9db8d2;background:#17212e;font-weight:600;letter-spacing:.5px}
 </style></head><body>
 <header class="sheet">
  <div class="tb-l">
-  <h1>SmolVLA 室内语义导航 · 仿真演示系统</h1>
+  <h1>VLA 室内跟随摄像机器人 · 仿真演示系统（全屋巡回跟随 / 遮挡·光照·人群密度可切换）</h1>
   <p class="tb-sub">三室两厅公寓演示 · E1 标定场景可切换 · 与实验同款 sim.env（数据口径一致，非玩具复刻）</p>
  </div>
  <div class="tb-r">
@@ -106,14 +106,14 @@ th{color:#9db8d2;background:#17212e;font-weight:600;letter-spacing:.5px}
   <span class="item"><label for="policy">策略</label><select id="policy">
   <option value="oracle">oracle 全知规划（上界）</option>
   <option value="geodesic">geodesic 窗口测地场（新布局上界）</option>
-  <option value="sweep" selected>sweep 扫描检测（论文基线）</option>
+  <option value="sweep">sweep 扫描检测（论文基线）</option>
   <option value="random_target">random_target 随机游走（下界）</option>
   <option value="random">random 纯随机</option>
   <option value="explore">explore 巡屋→记忆寻物（先建图·视野外也找得到）</option>
   <option value="vla">SmolVLA 真模型（需推理服务:8000）</option>
   <option value="follow_reactive">跟随 reactive（E11 · 与真机同口径）</option>
   <option value="follow_e4">跟随 reactive + E4 增强（卡尔曼/深度融合）</option>
-  <option value="follow_stage">跟随 阶段机+三级脱困（E11c）</option>
+  <option value="follow_stage" selected>跟随 阶段机+三级脱困（E11c）</option>
   <option value="follow_stage_s">跟随 仅阶段机（E11c 消融臂）</option>
   <option value="follow_oracle">跟随 oracle（真值上界）</option></select></span>
   <span class="item"><label for="level">任务层级</label><select id="level"><option value="">混合 L1-L3</option>
@@ -132,7 +132,7 @@ th{color:#9db8d2;background:#17212e;font-weight:600;letter-spacing:.5px}
   <option value="apartment_l">公寓·放大档 1.22×</option>
   <option value="multi">多场景联合（跨场景统计）</option></select></span>
   <span class="item"><span id="scenlb" style="display:none"><label for="scen">遮挡场景</label></span><select id="scen" style="display:none"><option value="normal">normal 常规</option>
-  <option value="tour">tour 全屋巡回（公寓专用）</option>
+  <option value="tour" selected>tour 全屋巡回（公寓专用）</option>
   <option value="short_occl">short_occl 短遮挡 1.6s</option>
   <option value="long_occl">long_occl 长遮挡 3.8s</option>
   <option value="light_shift">light_shift 光照突变</option>
@@ -228,6 +228,7 @@ function syncFollowUI(){const f=policy.value.startsWith('follow');
  scen.style.display=f?'':'none';scenlb.style.display=f?'':'none';
  dens.style.display=f?'':'none';denslb.style.display=f?'':'none'}
 policy.onchange=()=>{syncFollowUI();previewScene()};
+syncFollowUI();   // 默认策略即跟随 → 首屏就显示「遮挡场景 / 人群密度」档位
 scn.onchange=previewScene;scen.onchange=previewScene;dens.onchange=previewScene;
 function start(){post('/api/start',{policy:policy.value,seed:+seed.value,level:level.value||null,scenario:scen.value,scene:scn.value,degrade:deg.value,pose:+pose.value,dens:+dens.value}).then(r=>{if(r&&r.ok)seed.value=+seed.value+1})}
 function batch(){post('/api/batch',{policy:policy.value,n:+n.value,repeats:(+rep.value||1),
