@@ -21,6 +21,63 @@ LIDAR_MAX_RANGE = 12.0
 CAMERA_HFOV_DEG = 64.5
 CAMERA_HEIGHT = 0.35  # 相机离地高度（小车的相机大致高度）
 
+# ---- Vlog 正面跟拍人物外观调色板（合成任务用，不涉及真实生物特征）----
+# 上衣/下装颜色刻意用高饱和色，与场景家具的灰/暗色区分；检测器与渲染共用同一份。
+VLOG_COLORS = {
+    "red": (205, 45, 45),
+    "blue": (40, 82, 205),
+    "green": (45, 170, 70),
+    "yellow": (230, 198, 45),
+    "purple": (150, 62, 200),
+    "cyan": (35, 190, 200),
+}
+VLOG_SKIN_RGB = (216, 170, 134)
+VLOG_HAIR_RGB = (42, 34, 30)
+
+
+def _raycast_rect(origin, angles, max_range, rect):
+    """开阔矩形空房解析求交（与原 DDA 射线一致的返回值格式）。
+
+    仅用于场景中只有矩形外墙、无家具/无动态占据的 Vlog 开阔测试床；
+    其他场景（含 E11）不设置 `scene._raycast_rect`，仍走原 DDA。
+    """
+    fxmin, fxmax, fymin, fymax, c_min, c_max, r_min, r_max, H, W, xmin, ymin = rect
+    ox, oy = float(origin[0]), float(origin[1])
+    dx = np.cos(angles).astype(np.float64)
+    dy = np.sin(angles).astype(np.float64)
+    inf = np.inf
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tx = np.where(dx > 1e-12, (fxmax - ox) / np.where(dx > 1e-12, dx, 1.0),
+                      np.where(dx < -1e-12, (fxmin - ox) / np.where(dx < -1e-12, dx, -1.0), inf))
+        ty = np.where(dy > 1e-12, (fymax - oy) / np.where(dy > 1e-12, dy, 1.0),
+                      np.where(dy < -1e-12, (fymin - oy) / np.where(dy < -1e-12, dy, -1.0), inf))
+    # 保证正距离（起点严格在自由区内）
+    tx = np.where(tx > 1e-12, tx, inf)
+    ty = np.where(ty > 1e-12, ty, inf)
+    x_exit = tx <= ty
+    t = np.minimum(tx, ty)
+    hit = np.isfinite(t) & (t <= float(max_range))
+    dist = np.where(hit, t, float(max_range))
+    rows = np.full(len(dx), -1, dtype=np.int64)
+    cols = np.full(len(dx), -1, dtype=np.int64)
+    if hit.any():
+        th = t[hit]
+        xh = ox + th * dx[hit]
+        yh = oy + th * dy[hit]
+        xe = x_exit[hit]
+        dxx = dx[hit]
+        dyy = dy[hit]
+        col_x = np.where(dxx > 0, c_max + 1, c_min - 1)
+        row_y = np.where(dyy > 0, r_max + 1, r_min - 1)
+        col = np.where(xe, col_x, np.floor((xh - xmin) / CELL).astype(np.int64))
+        row = np.where(xe, np.floor((yh - ymin) / CELL).astype(np.int64), row_y)
+        # 数值边界抖动：命中格必须落在墙体上（向外一格），并裁剪到场景栅格
+        col = np.clip(col, 0, W - 1)
+        row = np.clip(row, 0, H - 1)
+        rows[hit] = row
+        cols[hit] = col
+    return dist, hit, rows, cols
+
 
 def raycast(scene, origin, angles, max_range=LIDAR_MAX_RANGE, grid=None, max_steps=600):
     """对栅格做 2D 光线投射（DDA）。
@@ -37,6 +94,9 @@ def raycast(scene, origin, angles, max_range=LIDAR_MAX_RANGE, grid=None, max_ste
         rows, cols (N,) 命中格索引（未命中为 -1）
     """
     g = scene.occ if grid is None else grid
+    rect = getattr(scene, "_raycast_rect", None)
+    if rect is not None and (g is scene.occ or g is scene.wall_grid):
+        return _raycast_rect(origin, angles, max_range, rect)
     H, W = g.shape
     xmin, _, ymin, _ = scene.bounds
     ox, oy = float(origin[0]), float(origin[1])
@@ -180,6 +240,141 @@ def light_mask(scene, light_dir, max_len=6.0):
     return lit
 
 
+def _draw_vlog_person(img, depth, zbuf, p, x, y, th, f, horizon, cam_h,
+                      width, height, max_range, fog_strength, fog_c, hfov_deg):
+    """在首帧画面上绘制带朝向/外观的 Vlog 人物 sprite（仅 `appearance` 行人走此路径）。
+
+    渲染结构（自上而下，占身高比例）：
+      0–17%  头部：头发 + 脸（正面有大面积肤色；背面全是头发；侧面半脸）
+      17–20% 颈部（肤色）
+      20–58% 上衣（appearance["upper"]）
+      58–100% 下装（appearance["lower"]）
+    正面/背面/侧面由人物朝向 `p.heading` 与「人物→相机」方向的夹角决定 —— 让
+    「正面可见性」成为**图像可观测**的量，而不是读真值。
+    """
+    app = getattr(p, "appearance", None) or {}
+    upper = VLOG_COLORS.get(app.get("upper", "blue"), VLOG_COLORS["blue"])
+    lower = VLOG_COLORS.get(app.get("lower", "green"), VLOG_COLORS["green"])
+    skin = np.asarray(VLOG_SKIN_RGB, dtype=np.float64)
+    hair = np.asarray(VLOG_HAIR_RGB, dtype=np.float64)
+    upper = np.asarray(upper, dtype=np.float64)
+    lower = np.asarray(lower, dtype=np.float64)
+
+    pxy = np.asarray(p.xy, dtype=np.float64)
+    relv = pxy - np.array([x, y])
+    d = float(np.hypot(relv[0], relv[1]))
+    if d < 1e-3 or d > max_range:
+        return
+    ang = np.arctan2(relv[1], relv[0]) - th
+    ang = (ang + np.pi) % (2 * np.pi) - np.pi
+    if abs(ang) > np.deg2rad(hfov_deg) / 2 * 1.4:
+        return
+
+    half = float(getattr(p, "radius", 0.25))
+    oh = float(getattr(p, "height", 1.70))
+    cx = int(round((width - 1) / 2.0 + f * np.tan(ang)))
+    half_px = max(1, int(round(f * half / d)))
+    c0, c1 = cx - half_px, cx + half_px + 1
+    if c1 <= 0 or c0 >= width:
+        return
+    c0c, c1c = max(0, c0), min(width, c1)
+
+    full_r0 = horizon - f * (oh - cam_h) / d
+    full_r1 = horizon + f * cam_h / d
+    full_h = max(full_r1 - full_r0, 1.0)
+    r0 = int(np.clip(np.floor(full_r0), 0, height))
+    r1 = int(np.clip(np.ceil(full_r1), 0, height))
+    if r1 <= r0:
+        return
+
+    sub = zbuf[c0c:c1c]
+    vis = d < sub
+    if not vis.any():
+        return
+    vis_mask = np.zeros((r1 - r0, c1c - c0c), dtype=bool)
+    vis_mask[:, vis] = True
+
+    # 人物朝向 vs 相机视线（人物→相机）
+    heading = float(getattr(p, "heading", ang + th + np.pi))
+    to_cam = np.arctan2(y - pxy[1], x - pxy[0])
+    cos_face = float(np.cos(to_cam - heading))
+    if cos_face > 0.35:
+        view = "front"
+    elif cos_face < -0.35:
+        view = "back"
+    else:
+        view = "side"
+    # 侧面时哪一半是脸（用叉积符号决定左右）
+    cross = float(np.sin(to_cam - heading))
+
+    df = 1.0 - 0.75 * (d / max_range)
+    fw = fog_strength * d / max_range
+
+    def _shade(base, rows_n):
+        sh = base * df
+        sh = sh * (1.0 - fw) + fog_c * fw
+        rloc = np.linspace(0.78, 1.0, max(rows_n, 1))[:, None]
+        return np.clip(sh[None, :] * rloc, 0, 255).astype(np.uint8)
+
+    nr = r1 - r0
+    nc = c1c - c0c
+    fr = (np.arange(r0, r1) + 0.5 - full_r0) / full_h          # 0=头顶 1=脚底
+    cols_px = np.arange(c0c, c1c, dtype=np.float64)
+    col_head = (cols_px - cx) / max(1.0, 0.36 * half_px)      # 头部局部列坐标 ±1
+    mask = np.zeros((nr, nc), dtype=bool)
+    rgb_block = np.zeros((nr, nc, 3), dtype=np.uint8)
+
+    def _fill(row_sel, col_sel, shade_rgb):
+        if not np.any(row_sel) or not np.any(col_sel):
+            return
+        m = np.outer(row_sel, col_sel) & vis_mask
+        mask[m] = True
+        ys = np.where(row_sel)[0]
+        xs = np.where(col_sel)[0]
+        col_for_rows = shade_rgb[ys]
+        rgb_block[np.ix_(ys, xs)] = col_for_rows[:, None, :]
+
+    # 腿/下装（底部）
+    sel_leg = fr >= 0.58
+    _fill(sel_leg, np.ones(nc, dtype=bool), _shade(lower, nr))
+    # 上衣
+    sel_up = (fr >= 0.20) & (fr < 0.58)
+    _fill(sel_up, np.ones(nc, dtype=bool), _shade(upper, nr))
+    # 颈部
+    sel_neck = (fr >= 0.17) & (fr < 0.20)
+    _fill(sel_neck, np.abs(col_head) <= 0.45, _shade(skin, nr))
+    # 头部外轮廓：仅 |col_head| <= 1.0
+    in_head_cols = np.abs(col_head) <= 1.0
+    sel_head = fr < 0.17
+    # 基础头发色（背面/头顶/两侧）
+    _fill(sel_head, in_head_cols, _shade(hair, nr))
+    if view != "back":
+        # 脸部区域（椭圆）——正面大、侧面半边
+        for ri in np.where(sel_head)[0]:
+            frv = float(fr[ri])
+            if frv < 0.045:
+                continue
+            em = ((col_head / 0.80) ** 2 + ((frv - 0.105) / 0.080) ** 2) <= 1.0
+            if view == "side":
+                em &= (col_head > 0.0) if cross >= 0 else (col_head < 0.0)
+            if not em.any():
+                continue
+            m = em & in_head_cols & vis_mask[ri]
+            if not m.any():
+                continue
+            sh = _shade(skin, nr)[ri]
+            rgb_block[ri, m] = sh
+    ys, xs = np.where(mask)
+    if len(ys) == 0:
+        return
+    block = img[r0:r1, c0c:c1c, :]
+    block[ys, xs] = rgb_block[ys, xs]
+    dblock = depth[r0:r1, c0c:c1c]
+    dblock[ys, xs] = d
+    col_any = mask.any(axis=0)
+    zbuf[c0c:c1c] = np.where(col_any, d, zbuf[c0c:c1c])
+
+
 def render(scene, pose, pedestrians=(), width=160, height=120,
            hfov_deg=CAMERA_HFOV_DEG, max_range=LIDAR_MAX_RANGE,
            cam_h=CAMERA_HEIGHT, ceiling=(238, 238, 244), floor=(206, 200, 188),
@@ -304,10 +499,16 @@ def render(scene, pose, pedestrians=(), width=160, height=120,
 
     # ---- sprite：家具 + 行人 ----
     sprites = [(o.xy, o.half, o.height, o.rgb) for o in scene.objects]
+    vlog_persons = []
     for p in pedestrians:
         # **颜色/身高优先取行人自带的**：跟随任务的目标穿「可辨识的马甲」，
         # 硬编码肤色会让目标与普通行人无法区分（实测：目标被画成肤色后
         # 检测器在 2 m 处只找到 3 px 的红块 —— 因为根本没有红块）。
+        # 带 `appearance` 的 Vlog 人物走独立的朝向/外观 sprite 路径，
+        # 旧跟随任务的纯色马甲 sprite 完全保持原样（E11 回归逐位不变）。
+        if getattr(p, "appearance", None) is not None:
+            vlog_persons.append(p)
+            continue
         sprites.append((np.asarray(p.xy),
                         float(getattr(p, "radius", 0.25)),
                         float(getattr(p, "height", 1.70)),
@@ -355,6 +556,11 @@ def render(scene, pose, pedestrians=(), width=160, height=120,
         dblock = depth[r0:r1, c0c:c1c]
         dblock[:, cols_sel] = d
         zbuf[c0c:c1c] = np.where(vis, d, sub)
+
+    for p in vlog_persons:
+        _draw_vlog_person(img, depth, zbuf, p, x, y, th, f, horizon, cam_h,
+                          width, height, max_range, fog_strength, fog_c,
+                          hfov_deg)
 
     # ---- 全局曝光 + 逆光眩光（光源入镜 → 过曝泛白，论文1 的 WDR 击穿）----
     out = img.astype(np.float64)

@@ -24,6 +24,7 @@ from sim.baselines import (RandomPolicy, OraclePolicy, RandomTargetPolicy,
 from sim.follow import (FollowEnv, OracleFollow, ReactiveFollow, FollowPolicyE4,
                         FollowPolicyStage, place_peds, crowding)
 from sim.planner import GeodesicWindowPolicy
+from sim.vlog import VLOG_WANT, VlogEnv, make_vlog_policy
 from sim.world import segment_free
 
 LOCK = threading.Lock()
@@ -85,6 +86,7 @@ class Sim:
         self.map_v = 0             # 户型元数据版本号：前端带 ?mv=N 时只在变化才下发
         self.lidar_pts = []
         self.target = None        # 跟随模式：被跟随者（红马甲）位置
+        self.ppl = []             # 3D 人物渲染载荷：目标+行人的 位置/朝向/上下装颜色
         self.live = None          # 跟随模式：实时 距离/可见/带内；explore 模式：阶段/覆盖/地标
         self.mem = None           # explore 模式：机器人记忆栅格（阶段一攒的占据图）
         self.fenv = None          # 跟随环境（懒创建，按 scenario 复用）
@@ -156,6 +158,7 @@ class Sim:
                 "goal": goal, "lidar": lidar,
                 "map_meta": self.map_meta, "map_v": self.map_v,
                 "target": self.target, "live": self.live, "mem": self.mem,
+                "ppl": self.ppl,
                 "done": self.done, "result": self.result, "batch": self.batch}
 
     def ensure_map(self):
@@ -461,6 +464,8 @@ class TourFollow(ReactiveFollow):
 
 
 def make_policy(name, env=None):
+    if name.startswith("vlog_"):
+        return make_vlog_policy(name)
     if name == "follow_reactive":
         if env is not None and getattr(env, "scenario", "") == "tour":
             return TourFollow()      # 全屋巡回：门洞密集，降低激光安全间隙
@@ -514,6 +519,11 @@ def apply_instruction(env, instr):
     `env._all_phrasings` 的产出；找不到则报错，让用户换说法或换场景。
     """
     instr = str(instr).strip()
+    # 手动输入常写中文颜色（与占位符一致），统一归一化为训练句式里的英文颜色词
+    for cn, en in (("红色", "red"), ("绿色", "green"), ("蓝色", "blue"),
+                   ("黄色", "yellow"), ("白色", "white"), ("黑色", "black"),
+                   ("紫色", "purple"), ("橙色", "orange")):
+        instr = instr.replace(cn, en)
     for oi, obj in enumerate(env.scene.objects):
         for lvl, text, ref in env._all_phrasings(obj):
             if text == instr:
@@ -556,6 +566,16 @@ def _pick_env(sim, policy_name, scenario, scene_name=None, dens=0):
     改密度即重建环境。
     """
     scene_name = scene_name or "lab"
+    if policy_name.startswith("vlog_"):
+        sc = scenario or "front_walk"
+        layout = scene_name if scene_name else "apartment"
+        key = ("vlog", sc, layout)
+        if sim.fenv is None or getattr(sim.fenv, "_key", None) != key:
+            sim.fenv = VlogEnv(seed=0, scenario=sc, want_dist=VLOG_WANT,
+                               max_steps=600, camera_augment=0.25,
+                               layout=layout)
+            sim.fenv._key = key
+        return sim.fenv
     if policy_name.startswith("follow"):
         sc = scenario or "normal"
         if sc == "tour":
@@ -587,11 +607,51 @@ def _pick_env(sim, policy_name, scenario, scene_name=None, dens=0):
     return sim.env
 
 
+def people_payload(env, is_vlog):
+    """3D 人物渲染载荷：目标 + 行人的 位置/朝向/上下装颜色。
+
+    为什么必须下发外观：Vlog 指令是「跟拍穿紫上衣、青裤子的人」，
+    目标外观（`VlogPerson.appearance`）与指令由同一 rng 生成、天然一致，
+    但此前 3D 视图把人画成固定红色圆柱+球，观众按指令找不到对应的人。
+    颜色名与 `sim.sensors.VLOG_COLORS`（合成相机渲染）同源，三个视图一致。
+    """
+    ppl = []
+    try:
+        if is_vlog:
+            t = env.target
+            ppl.append({"x": round(float(t.xy[0]), 2), "y": round(float(t.xy[1]), 2),
+                        "h": round(float(t.heading), 3),
+                        "upper": t.appearance.get("upper", "blue"),
+                        "lower": t.appearance.get("lower", "green"),
+                        "target": True})
+            for p in getattr(env, "peds", []) or []:
+                ppl.append({"x": round(float(p.xy[0]), 2), "y": round(float(p.xy[1]), 2),
+                            "h": round(float(p.heading), 3),
+                            "upper": p.appearance.get("upper", "blue"),
+                            "lower": p.appearance.get("lower", "black")})
+        else:
+            t = env.target
+            v = np.asarray(t.wp, float) - np.asarray(t.xy, float)
+            h = float(np.arctan2(v[1], v[0])) if np.linalg.norm(v) > 1e-6 else 0.0
+            ppl.append({"x": round(float(t.xy[0]), 2), "y": round(float(t.xy[1]), 2),
+                        "h": round(h, 3), "upper": "red", "lower": "black",
+                        "target": True})
+            for p in getattr(env, "peds", []) or []:
+                v2 = np.asarray(p.wp, float) - np.asarray(p.xy, float)
+                h2 = float(np.arctan2(v2[1], v2[0])) if np.linalg.norm(v2) > 1e-6 else 0.0
+                ppl.append({"x": round(float(p.xy[0]), 2), "y": round(float(p.xy[1]), 2),
+                            "h": round(h2, 3), "upper": "blue", "lower": "black"})
+    except Exception:                                       # noqa: BLE001
+        return []
+    return ppl
+
+
 def run_episode(sim, policy_name, seed, level, collect_only=False,
                 instruction=None, scenario=None, scene_name=None, degrade=None,
                 pose=0.0, dens=0, max_steps=None):
     env = _pick_env(sim, policy_name, scenario, scene_name, dens=dens)
-    follow = policy_name.startswith("follow")
+    is_vlog = policy_name.startswith("vlog_")
+    follow = policy_name.startswith("follow") or is_vlog
     sim.active_env = env
     # 硬件退化族：在 reset **之前**写入 cfg（n_peds 决定场景里生成几个行人，
     # 必须在建场景前生效）
@@ -602,8 +662,8 @@ def run_episode(sim, policy_name, seed, level, collect_only=False,
     pose = float(pose or 0.0)
     env.cfg["use_pose_est"] = bool(pose > 0)
     env.cfg["pose_noise_gauss"] = pose
-    obs = env.reset(seed=seed)
-    if follow and int(dens or 0) > 0:
+    obs = env.reset(seed=seed, level=level)
+    if follow and not is_vlog and int(dens or 0) > 0:
         # E11b：把额外行人受控摆到机器人初始位姿的侧向槽位（否则随机撒的
         # 行人远在 3 m 外，密度档位形同虚设）
         place_peds(env, int(dens), "side")
@@ -659,13 +719,37 @@ def run_episode(sim, policy_name, seed, level, collect_only=False,
                 if follow:
                     sim.goal = None
                     sim.target = [float(x) for x in env.target.xy]
-                    sim.live = {"dist": float(info["dist"]),
-                                "visible": bool(info["visible"]),
-                                "in_band": bool(info["in_band"]),
-                                "rho": int(crowding(env, 2.0)["n_in_r"]),
-                                "stage": getattr(pol, "stage", None)}
-                    sim.instruction = "跟随红马甲行人"
-                    sim.level_str = "follow"
+                    sim.ppl = people_payload(env, is_vlog)
+                    if is_vlog:
+                        pst = pol.get_stats() if hasattr(pol, "get_stats") else {}
+                        sel = pol.tracker.selected() if getattr(pol, "tracker", None) else None
+                        sim.live = {
+                            "dist": float(info["dist"]),
+                            "visible": bool(info["visible"]),
+                            "in_band": bool(info["in_band"]),
+                            "rho": 0,
+                            "stage": (pst.get("mode") or ""),
+                            "front_ok": bool(info.get("front_ok", False)),
+                            "frontal_deg": float(info.get("frontal_deg", 0.0)),
+                            "face_clipped": bool(info.get("face_clipped", False)),
+                            "composition_ok": bool(info.get("composition_ok", False)),
+                            "view_pitch_err": float(info.get("view_pitch_err", 0.0)),
+                            "pitch_used": float(info.get("pitch_used", 0.0)),
+                            "pitch_req": float(info.get("pitch_req", 0.0)),
+                            "selected": (None if sel is None else
+                                         [sel.get("upper"), sel.get("lower")]),
+                            "switches": int(pst.get("switches", 0)),
+                        }
+                        sim.instruction = env.instruction
+                        sim.level_str = "follow_vlog"
+                    else:
+                        sim.live = {"dist": float(info["dist"]),
+                                    "visible": bool(info["visible"]),
+                                    "in_band": bool(info["in_band"]),
+                                    "rho": int(crowding(env, 2.0)["n_in_r"]),
+                                    "stage": getattr(pol, "stage", None)}
+                        sim.instruction = "跟随红马甲行人"
+                        sim.level_str = "follow"
                 else:
                     if policy_name in ("explore", "hier", "hier_dw", "hier_vlm"):
                         # 阶段一（巡屋）藏起目标点 —— 机器人自己还没瞥见，
@@ -683,6 +767,7 @@ def run_episode(sim, policy_name, seed, level, collect_only=False,
                         lv = getattr(pol, "live", None)
                         sim.live = dict(lv) if lv else None
                     sim.target = None
+                    sim.ppl = []
                     sim.instruction = env.task["instruction"]
                     sim.level_str = str(env.task.get("level", "-"))
                 sim.step = steps
@@ -705,19 +790,37 @@ def run_episode(sim, policy_name, seed, level, collect_only=False,
             "hz": round(1000.0 / max(float(np.mean(ctrl_ms)), 1e-6), 1),
         })
     if follow:
-        m = env.metrics()
+        m = env.metrics() or {}
+        succ = (float(m.get("FrontTCR", 0.0) >= 0.5) if is_vlog
+                else float(m.get("TCR", 0.0) >= 0.7 and
+                           m.get("in_band_rate", 0.0) >= 0.7))
         out = {"follow": True,
-               "success": float(m["TCR"] >= 0.7 and m["in_band_rate"] >= 0.7),
-               "TCR": round(100 * m["TCR"], 1),
-               "err_mean": round(m["err_mean"], 3),
-               "err_std": round(m["err_std"], 3),
-               "vis_rate": round(100 * m["vis_rate"], 1),
-               "in_band_rate": round(100 * m["in_band_rate"], 1),
-               "n_loss": m["n_loss"],
-               "rec_ms_median": round(m["rec_ms_median"], 1),
-               "steps": steps, "n_collide": m["n_collide"],
-               "rho": int(crowding(env, 2.0)["n_in_r"]),
-               "instruction": "跟随红马甲行人", "level": "follow", **eng}
+               "success": succ,
+               "TCR": round(100 * float(m.get("TCR", 0.0)), 1),
+               "err_mean": round(float(m.get("err_mean", 0.0)), 3),
+               "err_std": round(float(m.get("err_std", 0.0)), 3),
+               "vis_rate": round(100 * float(m.get("vis_rate", 0.0)), 1),
+               "in_band_rate": round(100 * float(m.get("in_band_rate", 0.0)), 1),
+               "n_loss": m.get("n_loss", 0),
+               "rec_ms_median": round(float(m.get("rec_ms_median", 0.0)), 1),
+               "steps": steps, "n_collide": m.get("n_collide", 0),
+               "rho": (0 if is_vlog else int(crowding(env, 2.0)["n_in_r"])),
+               "instruction": (env.instruction if is_vlog else "跟随红马甲行人"),
+               "level": ("follow_vlog" if is_vlog else "follow"), **eng}
+        if is_vlog:
+            stv = pol.get_stats() if hasattr(pol, "get_stats") else {}
+            out.update({
+                "vlog": True,
+                "FrontTCR": round(float(m.get("FrontTCR", 0.0)), 4),
+                "front_rate": round(float(m.get("front_rate", 0.0)), 4),
+                "composition_pass_rate": round(float(m.get("composition_pass_rate", 0.0)), 4),
+                "view_pitch_err_deg": round(float(m.get("view_pitch_err_deg", 0.0)), 2),
+                "pitch_before_deg": round(float(m.get("pitch_before_deg", 0.0)), 2),
+                "pitch_after_deg": round(float(m.get("pitch_after_deg", 0.0)), 2),
+                "valid_area_frac": round(float(m.get("valid_area_frac", 0.0)), 3),
+                "wrong_sel_rate": round(float(m.get("wrong_sel_rate", 0.0)), 3),
+                "switches": int(stv.get("switches", 0)),
+            })
         # E11c：阶段机停留时长 + 三级脱困触发次数（非阶段机策略无此字段）
         stg = getattr(pol, "stats", None)
         if isinstance(stg, dict) and "stage_time" in stg:
@@ -808,6 +911,12 @@ def _pack_rows(rs):
            "SR_lo": round(100 * lo, 1), "SR_hi": round(100 * hi, 1),
            "SR_std": round(100 * float(np.std(succ, ddof=1)), 1) if n > 1 else 0.0}
     for key, lab in (("spl", "SPL"), ("ne", "NE"), ("TCR", "TCR"),
+                     ("FrontTCR", "FrontTCR"),
+                     ("front_rate", "front_rate"),
+                     ("composition_pass_rate", "composition"),
+                     ("view_pitch_err_deg", "vpitch"),
+                     ("wrong_sel_rate", "wrong_sel"),
+                     ("switches", "switches"),
                      ("err_mean", "err"), ("vis_rate", "vis"),
                      ("in_band_rate", "band"), ("rec_ms_median", "rec_ms"),
                      ("n_collide", "collide"),
@@ -868,7 +977,8 @@ def worker_batch(sim, policy_name, n, level, scene_name=None, scenario=None,
     """
     rows = []
     ref_rows = []
-    scenes = _batch_scenes(scene_name)
+    scenes = (["vlog"] if policy_name.startswith("vlog_")
+              else _batch_scenes(scene_name))
     try:
         total = n * len(scenes) * repeats
         done = 0
@@ -1024,10 +1134,13 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0))
         req = json.loads(self.rfile.read(n)) if n else {}
         if self.path == "/api/start":
+            # 旧回合在**锁外**退出：worker 每步都要拿 LOCK，持锁 join 会互相
+            # 卡到 join 超时；随后 `_stop` 又被复位成 False，旧 worker 醒过来
+            # 继续跑、和新回合一起写 SIM → 切策略/重新开始后界面还停在旧回合。
+            if SIM.worker and SIM.worker.is_alive():
+                SIM._stop = True
+                SIM.worker.join(timeout=10)
             with LOCK:
-                if SIM.worker and SIM.worker.is_alive():
-                    SIM._stop = True
-                    SIM.worker.join(timeout=10)
                 SIM._stop = False        # 无条件复位：上次「停止」不能毒死新回合
                 SIM.mode = "running"
                 SIM.done = False
@@ -1039,6 +1152,7 @@ class Handler(BaseHTTPRequestHandler):
                 SIM.seed = int(req.get("seed", 9000))
                 SIM.level = req.get("level")
                 SIM.target = None
+                SIM.ppl = []
                 SIM.live = None
                 SIM.batch["running"] = False
                 SIM.worker = threading.Thread(
@@ -1052,10 +1166,10 @@ class Handler(BaseHTTPRequestHandler):
                 SIM.worker.start()
             self._json({"ok": True})
         elif self.path == "/api/batch":
+            if SIM.worker and SIM.worker.is_alive():
+                SIM._stop = True
+                SIM.worker.join(timeout=10)
             with LOCK:
-                if SIM.worker and SIM.worker.is_alive():
-                    SIM._stop = True
-                    SIM.worker.join(timeout=10)
                 SIM._stop = False        # 无条件复位（与 /api/start 同理）
                 SIM.mode = "batch"
                 _ms = int(req.get("max_steps") or 0) or None
@@ -1115,14 +1229,20 @@ class Handler(BaseHTTPRequestHandler):
                     SIM.seed = int(req.get("seed", 9000))
                     SIM.pose = [float(env.pose[0]), float(env.pose[1]),
                                 float(env.pose[2])]
-                    if pol.startswith("follow"):
+                    if pol.startswith("follow") or pol.startswith("vlog_"):
                         SIM.target = [float(x) for x in env.target.xy]
                         SIM.goal = None
                         SIM.live = None
-                        SIM.instruction = "跟随红马甲行人"
-                        SIM.level_str = "follow"
+                        SIM.ppl = people_payload(
+                            env, pol.startswith("vlog_"))
+                        SIM.instruction = (getattr(env, "instruction", "")
+                                           if pol.startswith("vlog_")
+                                           else "跟随红马甲行人")
+                        SIM.level_str = ("follow_vlog" if pol.startswith("vlog_")
+                                         else "follow")
                     else:
                         SIM.target = None
+                        SIM.ppl = []
                         SIM.live = None
                         # 同步任务显示：reset 已重采 env.task，否则切场景后
                         # 状态栏/目标点还挂着上一个场景的旧指令与旧目标

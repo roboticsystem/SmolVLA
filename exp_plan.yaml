@@ -951,3 +951,134 @@ experiments:
       - scan 方向核验（手册 §3：手挡激光前方，索引应在 n/2 附近）
       - 急停联测（手挡 ±28° 扇区，车须立即停）
       - infer_server 启动命令核对（--policy hier --detector real，python -u）
+
+  # ─────────────────────────────────────────────────────────────
+  # E22–E24 · Vlog 正面跟拍 / 多人语义视觉选人 / 电子平视（单机零新增硬件，D）
+  # 冒烟预实验已完成（export/vlog_*_smoke.*，n=3/格）；正式 200 回合待扩样。
+  - id: E22-Vlog-front
+    name: Vlog 正面跟拍任务建立与正面取位（单机零新增硬件）
+    status: done
+    registered: 2026-12-15
+    hypothesis: >
+      在 13×11 m 开阔室内场景、目标以 0.10 m/s 迎面行走并在拐角/掉头后改变方向的
+      正面跟拍任务下，显式人前取位 + 目标朝向记忆（vlog_front/vlog_full）的
+      FrontTCR 显著高于同感知口径的后随 PID（vlog_rear），且接近真值上界
+      vlog_oracle；距离带 [2.85, 3.9] m（期望 3.25 m）。
+    variables:
+      policy: [vlog_rear, vlog_front, vlog_front_view, vlog_full, vlog_oracle]
+      scenario: [front_walk, front_turn, vlog_narrow, vlog_light]
+      fixed: {target_speed_mps: 0.10, want_dist_m: 3.25, band_m: [2.85, 3.9],
+              steps: 600, camera_augment: 0.25, seed_base: 5000, stride: 19}
+    endpoints:
+      primary: FrontTCR
+      secondary: [front_rate, raw_face_clip_rate, err_mean, in_band_rate,
+                  vis_rate, n_collide, n_loss]
+    info_boundary: >
+      非特权臂只用 obs 的 image/lidar/state/instruction；目标外观为合成调色板
+      （上/下装颜色 + 肤色/头发结构），不含真值位置；vlog_oracle 为真值上界臂单独标注。
+    analysis: >
+      同种子配对 McNemar（回合级 FrontTCR ≥ 0.5）+ 配对 bootstrap 4000 次 +
+      Holm（scripts/stats/vlog_pairs.py）；同时报告回合级均值。
+    decision: >
+      vlog_full 显著高于 vlog_rear 且接近 oracle（差距 ≤10 pp）→ D1 正面取位成立；
+      仅构图提升而 FrontTCR 不升 → 报告为任务/控制边界；检查几何与感知后再扩样。
+    outcome: >
+      冒烟 n=3（export/vlog_front_smoke.md）：front_turn/front_walk/vlog_light 中
+      vlog_full FrontTCR 0.43–0.61 vs rear 0.13–0.17、oracle 0.63–0.64；vlog_narrow
+      三者 0.63（直道后随重合，如实报告）。中期扩样 n=50/格（export/vlog_front_exp50.md，
+      4 臂×3 场景×50=600 回合，vlog_front_view 同 vlog_full）：FrontTCR
+      front_turn 0.583 vs 0.126、front_walk 0.415 vs 0.167、vlog_light 0.349 vs 0.167；
+      配对 McNemar vs rear：b/c=49/0 p_holm=7.1e-15、29/0 p_holm=7.5e-9、22/0 p_holm=9.5e-7
+      （oracle 0.63–0.64）。
+      正式 200 回合/格（export/vlog_front.json，4 臂×4 场景×200=3200 回合，
+      seed 5000+19·ep；vlog_front_view 与 vlog_full 单人场景策略配置逐字段一致，
+      已做别名合并）：FrontTCR full/rear/oracle：
+      front_turn 0.581/0.131/0.633（vs rear b/c=192/0 p_holm=6.4e-58；
+      vs oracle 0/8 p=0.0078）、front_walk 0.413/0.174/0.646（114/0 p_holm=1.9e-34；
+      vs oracle 0/86 p=2.6e-26）、vlog_light 0.380/0.174/0.646（96/0 p_holm=2.5e-29；
+      vs oracle 0/104 p=2.0e-31）、vlog_narrow 0.575/0.599/0.598（full 略低于 rear
+      −2.3pp, b/c=1/12 p_holm=0.0068 —— 直道窄走廊后随已最优，D1 无增益且略损，
+      阴性边界如实归档）。结论：D1 在拐角/掉头/光照场景显著优于后随基线，与 oracle
+      仍有 5.1–26.7pp 差距。
+
+  - id: E23-Vlog-reid
+    name: 多人场景语义—视觉选人与时空记忆 ReID（D2）
+    status: done
+    registered: 2026-12-15
+    hypothesis: >
+      在 1 目标 + 2 干扰（干扰 1 同款上衣异下装且更近，干扰 2 同款下装异上衣）的
+      vlog_crowd 中，自然语言属性指令 + 外观/时空记忆 + 切换迟滞（vlog_full）的
+      选人正确率与 FrontTCR 显著高于单帧仅上衣颜色（vlog_color_only）与最近邻
+      （vlog_nearest）；vlog_occl 作为遮挡/合并压力边界。
+    variables:
+      policy: [vlog_full, vlog_color_only, vlog_nearest, vlog_rear, vlog_oracle]
+      scenario: [vlog_crowd, vlog_occl]
+      fixed: {steps: 600, camera_augment: 0.25, seed_base: 5000, stride: 19}
+    endpoints:
+      primary: [sel_correct_rate, FrontTCR]
+      secondary: [wrong_sel_rate, switches, init_sel_correct,
+                  composition_pass_rate, n_collide]
+    analysis: >
+      同种子配对 McNemar + bootstrap + Holm；遮挡合并导致的误锁/漏检按失败分层报告，
+      正负结果同等归档（不删阴性）。
+    decision: >
+      vlog_full wrong_sel_rate 显著低于 color_only/nearest 且 FrontTCR 显著更高 → D2 成立；
+      若遮挡/合并下不占优，按遮挡合并与颜色误分类归因并如实归档。
+    outcome: >
+      冒烟 n=3（export/vlog_reid_smoke.md）：crowd 中 full wrong 0.004/FrontTCR 0.29，
+      color_only 0.77/0.11，nearest 0.57/0.06；occl 为已知失败边界（full wrong 0.554）。
+      中期扩样 n=50/格（export/vlog_reid_exp50.md，5 臂×2 场景×50=500 回合）：
+      vlog_crowd FrontTCR full 0.33 vs color_only 0.10 vs nearest 0.10 vs rear 0.17
+      （oracle 0.64），wrong_sel full 0.02 vs 0.73/0.63，切换 full 0.16 vs 40.6/90.2；
+      配对 McNemar FrontTCR vs color_only/nearest/rear 均 b/c=18/0、p_holm=2.3e-5；
+      vlog_occl full FrontTCR 0.08 / wrong 0.28 vs rear 0.07/0.32（差异不显著，
+      维持遮挡/合并失败边界，阴性归档）。
+      正式 200 回合/格（export/vlog_reid.json，5 臂×2 场景×200=2000 回合，
+      seed 5000+19·ep）：vlog_crowd FrontTCR full 0.327 vs color_only 0.111 /
+      nearest 0.111 / rear 0.174 / oracle 0.646；wrong_sel full 0.014 vs 0.659/
+      0.563/0.004；切换 full 0.21 vs 40.03/92.33/0.02；配对 McNemar vs color_only/
+      nearest/rear 均 b/c=73/0、p_holm=6.35e-22。vlog_occl full 0.075 vs color_only
+      0.044 / nearest 0.037 / rear 0.073 / oracle 0.569，full vs 三基线 b/c=2/0、
+      p_holm=1（不显著），wrong_sel full 0.234 vs 0.454/0.664/0.333 —— 遮挡合并
+      失败边界维持，阴性归档。
+
+  - id: E24-Vlog-view
+    name: 低机位电子平视与构图纠正（D3）
+    status: done
+    registered: 2026-12-15
+    hypothesis: >
+      零新增硬件下，原始低位相机（cam_h=0.35 m，光轴水平）的仰视误差
+      view_pitch_err≈12–19°、构图通过率 0；用纯旋转单应虚拟相机（虚拟俯仰/偏航/
+      变焦）+ 构图闭环后，构图通过率显著提升、仰角纠偏误差显著下降，且不牺牲
+      FrontTCR；边界为原始 FOV 上方余量导致的 valid_area_frac 损失（近距更明显）。
+    variables:
+      policy: [vlog_front, vlog_front_view, vlog_full, vlog_oracle]
+      scenario: [front_walk, front_turn, vlog_narrow, vlog_light]
+      fixed: {steps: 600, camera_augment: 0.25, view_target_uv: [0.50, 0.38],
+              face_scale_target: 0.18, hfov_deg: 64.5, cam_h_m: 0.35}
+    endpoints:
+      primary: [composition_pass_rate, view_pitch_err_deg]
+      secondary: [pitch_before_deg, pitch_after_deg, face_center_err,
+                  face_scale_err, raw_face_clip_rate, delivered_clip_rate,
+                  valid_area_frac]
+    analysis: >
+      同回合配对比较 + 几何自测（python -m sim.vlog_view：像素重投影误差 <0.1 px）；
+      报告分辨率/FOV 边界（valid_area_frac 与 face_scale_err 的折中）。
+    decision: >
+      构图通过率显著提升、view_pitch_err 显著下降且未牺牲 FrontTCR → D3 成立；
+      若 valid_area_frac 低导致黑边/裁剪过大，按几何边界报告，只声称「虚拟/电子平视」。
+    outcome: >
+      冒烟 n=3：front_view vs front：composition 0.30–0.39 vs 0；view_pitch_err
+      0.84–5.08° vs 14.59–19.09°；valid 0.64–0.74；FrontTCR 持平。
+      中期扩样 n=50/格（export/vlog_front_exp50.md，同控制臂同种子配对）：
+      composition_front_view 0.231/0.126/0.112（front_turn/front_walk/vlog_light）
+      vs front raw 0；view_pitch_err 1.81/2.13/2.74° vs 15.99/16.05/16.22°；
+      FrontTCR 完全持平；composition 配对 McNemar（阈值0.2）b/c=22/0、15/0、11/0，
+      p_holm=4.8e-7、6.1e-5、9.8e-4；valid_area_frac 0.61–0.74（几何边界如实报告）。
+      正式 200 回合/格（export/vlog_front.json / export/vlog_view.json，alias 见 E22）：
+      composition full(front_view) front_turn/front_walk/vlog_light/vlog_narrow =
+      0.242/0.147/0.137/0.293 vs front raw 0；view_pitch_err = 1.82/2.17/2.81/3.92°
+      vs 15.99/16.00/16.52/17.91°；FrontTCR 逐位持平；composition 配对 McNemar
+      （阈值0.2）b/c=93/0、62/0、56/0、168/0，p_holm=2.0e-28、4.3e-19、2.8e-17、
+      5.3e-51；valid_area_frac 0.62–0.74。绝对构图通过率仍仅 0.14–0.29，受虚拟视场
+      上方余量与尺度边界限制；只声称虚拟/电子平视，不声称物理云台。

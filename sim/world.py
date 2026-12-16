@@ -214,6 +214,8 @@ def make_scene(seed: int = 0, nx: int = 3, ny: int = 2, room_w: float = 3.6,
                 half = {"chair": 0.22, "table": 0.45, "sofa": 0.55, "bed": 0.75,
                         "shelf": 0.25, "plant": 0.20, "box": 0.25, "tv": 0.18}[cls]
                 pad = half + (0.35 if pad_objects else 0.1)
+                if x0 + pad >= x1 - pad or y0 + pad >= y1 - pad:
+                    continue      # 房间过窄放不下该类物体（如 Vlog 窄走廊）
                 cx = rng.uniform(x0 + pad, x1 - pad)
                 cy = rng.uniform(y0 + pad, y1 - pad)
                 if any(np.hypot(cx - o.xy[0], cy - o.xy[1]) < o.half + half + 0.35

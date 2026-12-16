@@ -1099,3 +1099,31 @@ CUDA_VISIBLE_DEVICES=5 HF_HUB_OFFLINE=1 .venv_smolvla/bin/python -u \
   结果表表 1i 中「均边缘」的说法需按此更新。
 
 > E8 chunk 缓存无逐回合数据，维持描述性结论，不参与校正。
+
+
+---
+
+## 附 · E22–E24 Vlog 正面跟拍 / 多人选人 / 电子平视（新创新点 D，冒烟预实验）
+
+> 详细任务定义/指标/边界见 `docs/02_平台说明/E22_Vlog正面跟拍与虚拟平视任务说明.md`；
+> 冒烟结果与复现命令见 `docs/03_结果与诊断/E22_E24_Vlog结果汇总.md`
+> （`export/vlog_{front,reid,view}_smoke.*`，n=3/格，非正式 200 回合结论）。
+
+| 项 | 主结论（冒烟 n=3，同种子配对） |
+|---|---|
+| D1 正面取位 | front_turn/front_walk/vlog_light：`vlog_full` FrontTCR 0.608/0.429/0.566 vs `vlog_rear` 0.133/0.166/0.166（oracle 0.637/0.639/0.639）；vlog_narrow 直道三者 0.633（无增益边界） |
+| D2 语义选人 ReID | vlog_crowd：`vlog_full` wrong_sel 0.004 / FrontTCR 0.291 vs `vlog_color_only` 0.774/0.107 vs `vlog_nearest` 0.570/0.062；vlog_occl 遮挡合并为阴性边界（wrong 0.554） |
+| D3 电子平视构图 | `vlog_front_view` vs `vlog_front`：composition 0.297–0.393 vs 0；view_pitch_err 0.84–5.08° vs 14.59–19.09°；FrontTCR 持平；valid_area_frac 0.644–0.741 |
+
+
+**正式 200 回合/格（2026-12-15，`export/vlog_{front,reid,view}.json`）**
+
+- E22/E24：front_turn/front_walk/vlog_light 的 FrontTCR `vlog_full` 0.581/0.413/0.380 vs
+  `vlog_rear` 0.131/0.174/0.174（p_holm 6.4e-58/1.9e-34/2.5e-29），oracle 0.633/0.646/0.646；
+  `vlog_narrow` 0.575 vs 0.599（−2.3 pp，p_holm=0.0068，阴性边界）；D3 构图通过率
+  0.242/0.147/0.137/0.293 vs raw 0（p_holm ≤ 5.3e-51），view_pitch_err 1.8–3.9° vs 16.0–17.9°，
+  FrontTCR 持平，valid_area_frac 0.62–0.74。
+- E23：vlog_crowd FrontTCR full 0.327 vs color_only/nearest/rear 0.111/0.111/0.174
+  （p_holm=6.35e-22），wrong_sel 0.014 vs 0.659/0.563/0.004，切换 0.21 vs 40.0/92.3/0.02，
+  oracle 0.646；vlog_occl full 0.075 与三基线差异不显著（p_holm=1，wrong_sel 0.234），
+  维持遮挡合并阴性边界。

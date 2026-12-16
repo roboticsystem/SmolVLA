@@ -97,6 +97,24 @@ python deliver_v1/server/infer_server.py --project <本仓库根目录> \
 
 见 `docker/ros2_sim/README_Spark.md`。
 
+### Vlog 正面跟拍 / 多人选人 / 电子平视（D，仿真）
+
+```bash
+python -m sim.vlog --selftest                 # 几何/感知/策略自测
+python -m sim.vlog --policies vlog_rear,vlog_full,vlog_oracle \
+  --scenarios front_walk,front_turn,vlog_crowd --episodes 3 --workers 16
+python scripts/eval_vlog_front.py --episodes 3 --workers 16
+python scripts/eval_vlog_reid.py  --episodes 3 --workers 16
+python scripts/eval_vlog_view.py  --episodes 3 --workers 16
+```
+
+> 零新增硬件：正面取位（`front_walk`/`front_turn`/`vlog_narrow`/`vlog_light`）、
+> 多人属性指令选人 ReID（`vlog_crowd`/`vlog_occl`）、低机位纯旋转单应虚拟平视
+> 与构图闭环。任务/指标见 `docs/02_平台说明/E22_Vlog正面跟拍与虚拟平视任务说明.md`；
+> 冒烟（n=3）见 `docs/03_结果与诊断/E22_E24_Vlog结果汇总.md`；`web_sim.html`
+> 策略下拉已加入 `vlog_*` 与 Vlog 场景（仍默认 E11c 演示）。
+> 备注：结果文件均落 `export/`（gitignored；正式 200 回合扩样由脚本直接重跑）。
+
 ## 实验规范
 
 - 事前登记：`exp_plan.yaml`（21 条目，含 blocker 与 unblock 条件）
@@ -112,4 +130,6 @@ python deliver_v1/server/infer_server.py --project <本仓库根目录> \
 | `docs/03_结果与诊断/主创新A_诊断报告.md` | §4.1–4.26 全部实验与根因分析 |
 | `docs/03_结果与诊断/结果表_主创新A.md` | 表 1–8b，全部数字可复现 |
 | `docs/03_结果与诊断/E21_本机补充实验_2026-12.md` | E2b 微调超参敏感性 / E7 板载 CPU 代理 / E1b 定位噪声扩样本 |
+| `docs/02_平台说明/E22_Vlog正面跟拍与虚拟平视任务说明.md` | E22–E24 Vlog 任务/几何/指标/场景/边界（D） |
+| `docs/03_结果与诊断/E22_E24_Vlog结果汇总.md` | Vlog 冒烟预实验汇总（n=3，正式扩样待做） |
 | `docs/04_部署/` | 端侧部署路线与可行性评估 |

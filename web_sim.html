@@ -91,8 +91,8 @@ th{color:#9db8d2;background:#17212e;font-weight:600;letter-spacing:.5px}
 </style></head><body>
 <header class="sheet">
  <div class="tb-l">
-  <h1>VLA 室内跟随摄像机器人 · 仿真演示系统（全屋巡回跟随 / 遮挡·光照·人群密度可切换）</h1>
-  <p class="tb-sub">三室两厅公寓演示 · E1 标定场景可切换 · 与实验同款 sim.env（数据口径一致，非玩具复刻）</p>
+  <h1>室内跟随拍照机器人 · 仿真演示系统（正面跟拍 / 遮挡·光照·人群密度可切换）</h1>
+  <p class="tb-sub">家庭 / 办公室 / 教室 / 公寓 四类室内场景 · 跟随与 Vlog 跟拍策略 · 与实验同款 sim.env（数据口径一致，非玩具复刻）</p>
  </div>
  <div class="tb-r">
   <div class="tb-cell"><b>4,940</b><span>闭环评测回合</span></div>
@@ -103,34 +103,25 @@ th{color:#9db8d2;background:#17212e;font-weight:600;letter-spacing:.5px}
 </header>
 <div class="panel ctl">
  <div class="grp"><span class="grp-t">策略与任务</span>
-  <span class="item"><label for="policy">策略</label><select id="policy">
-  <option value="oracle">oracle 全知规划（上界）</option>
-  <option value="geodesic">geodesic 窗口测地场（新布局上界）</option>
-  <option value="sweep">sweep 扫描检测（论文基线）</option>
-  <option value="random_target">random_target 随机游走（下界）</option>
-  <option value="random">random 纯随机</option>
-  <option value="explore">explore 巡屋→记忆寻物（先建图·视野外也找得到）</option>
-  <option value="vla">SmolVLA 真模型（需推理服务:8000）</option>
+  <span class="item"><label for="policy">策略（仅跟随 / 跟拍）</label><select id="policy">
   <option value="follow_reactive">跟随 reactive（E11 · 与真机同口径）</option>
   <option value="follow_e4">跟随 reactive + E4 增强（卡尔曼/深度融合）</option>
   <option value="follow_stage" selected>跟随 阶段机+三级脱困（E11c）</option>
   <option value="follow_stage_s">跟随 仅阶段机（E11c 消融臂）</option>
-  <option value="follow_oracle">跟随 oracle（真值上界）</option></select></span>
-  <span class="item"><label for="level">任务层级</label><select id="level"><option value="">混合 L1-L3</option>
-  <option value="L1">L1 类别</option><option value="L2">L2 属性</option>
-  <option value="L3">L3 空间关系</option></select></span>
+  <option value="follow_oracle">跟随 oracle（真值上界）</option>
+  <option value="vlog_front">Vlog 正面跟拍（D1 人前取位 · 无构图纠正）</option>
+  <option value="vlog_front_view">Vlog 正面+电子平视（D1+D3）</option>
+  <option value="vlog_full">Vlog 全量（正面+外观/记忆选人ReID+电子平视）</option>
+  <option value="vlog_color_only">Vlog 消融：单帧仅上衣色</option>
+  <option value="vlog_nearest">Vlog 消融：仅最近的人</option>
+  <option value="vlog_rear">Vlog 基线：后随 PID</option>
+  <option value="vlog_oracle">Vlog oracle（真值上界）</option></select></span>
  </div>
  <div class="grp"><span class="grp-t">场景</span>
-  <span class="item"><label for="scn">场景</label><select id="scn"><option value="apartment" selected>三室两厅公寓（演示）</option>
-  <option value="lab">标定实验场景（单间·家具稀疏）</option>
-  <option value="corridor">1.5m 窄走廊（单直通道）</option>
-  <option value="s_corridor">S 形窄走廊（连续急弯）</option>
-  <option value="warehouse">仓库货架作业区（货架密集遮挡）</option>
-  <option value="classroom">教室（课桌阵列）</option>
+  <span class="item"><label for="scn">场景</label><select id="scn"><option value="apartment" selected>家庭（三室两厅·演示）</option>
   <option value="office">办公室（隔断工位）</option>
-  <option value="apartment_s">公寓·紧凑档 0.82×</option>
-  <option value="apartment_l">公寓·放大档 1.22×</option>
-  <option value="multi">多场景联合（跨场景统计）</option></select></span>
+  <option value="classroom">教室（课桌阵列）</option>
+  <option value="lab">公寓（单间·家具稀疏）</option></select></span>
   <span class="item"><span id="scenlb" style="display:none"><label for="scen">遮挡场景</label></span><select id="scen" style="display:none"><option value="normal">normal 常规</option>
   <option value="tour" selected>tour 全屋巡回（公寓专用）</option>
   <option value="short_occl">short_occl 短遮挡 1.6s</option>
@@ -165,15 +156,14 @@ th{color:#9db8d2;background:#17212e;font-weight:600;letter-spacing:.5px}
   <span class="item"><label for="n">回合数</label><input id="n" type="number" value="20" style="width:70px"></span>
   <span class="item"><label for="rep">重复次数</label><input id="rep" type="number" value="1" style="width:60px" title="同一批场景重复几轮，报各轮均值的均值±组间标准差"></span>
   <span class="item"><label for="refpol">对比基线</label><select id="refpol"><option value="">无</option>
-  <option value="sweep">sweep 扫描检测</option><option value="oracle">oracle 全知</option>
-  <option value="random_target">random_target</option><option value="frontier">frontier 前沿</option></select></span>
-  <button onclick="batch()">📊 批量评测</button>
+  <option value="follow_reactive">跟随 reactive（E11 基线）</option>
+  <option value="follow_stage">跟随 阶段机（主方法）</option>
+  <option value="follow_oracle">跟随 oracle（上界）</option>
+  <option value="vlog_rear">Vlog 后随 PID（跟拍基线）</option>
+  <option value="vlog_full">Vlog 全量（跟拍主方法）</option>
+  <option value="vlog_oracle">Vlog oracle（上界）</option></select></span>
+  <button onclick="runBatch()">📊 批量评测</button>
   <button class="b-stop" onclick="stopB()">⏹ 停止</button>
- </div>
- <div class="grp"><span class="grp-t">指令输入</span>
-  <button class="b-voice" onclick="voice()">🎤 语音指令（录音 4s）</button>
-  <input id="saytext" placeholder="或手动输入指令：去白色的箱子旁边 / 去沙发旁边" style="width:300px">
-  <button onclick="sendText()">发送</button> <span id="vstate"></span>
  </div>
 </div>
 <div class="row">
@@ -218,63 +208,74 @@ async function post(u,d){const r=await fetch(u,{method:'POST',headers:{'Content-
 // 场景/遮挡场景/人群密度/策略切换 → 让服务端立即重建底图并归位姿态，
 // 2D 平面图与 3D 视图消费同一份 snapshot ⇒ 两块视图**同步**切到新场景，
 // 不必先点 ▶（此前要等回合启动才刷新，看起来"切了没反应"）。
-async function previewScene(){
- if(scen.value==='tour')scn.value='apartment';   // tour 航点按公寓生成，强制绑定
- const r=await post('/api/preview',{policy:policy.value,scene:scn.value,
-  scenario:scen.value,dens:+dens.value,seed:+seed.value});
- if(r&&r.error)vstate.textContent='场景预览: '+r.error;   // busy 时静默忽略
+const NAV_SC_OPTS=[['normal','normal 常规'],['tour','tour 全屋巡回（公寓专用）'],
+ ['short_occl','short_occl 短遮挡 1.6s'],['long_occl','long_occl 长遮挡 3.8s'],
+ ['light_shift','light_shift 光照突变'],['narrow','narrow 窄道穿行'],
+ ['dim','dim 弱光'],['backlight','backlight 逆光'],['sunset','sunset 夕阳强逆光'],
+ ['gloss','gloss 反光地面'],['shadow','shadow 侧光阴影'],['plain_wall','plain_wall 纯白无纹理墙']];
+const VLOG_SC_OPTS=[['front_walk','front_walk 正面直行+拐角（Vlog）'],
+ ['front_turn','front_turn 停步掉头180°（Vlog）'],['vlog_crowd','vlog_crowd 多人同色属性干扰'],
+ ['vlog_occl','vlog_occl 移动遮挡交叉'],['vlog_narrow','vlog_narrow 窄走廊正面'],
+ ['vlog_light','vlog_light 弱光/逆光']];
+const VLOG_SC=VLOG_SC_OPTS.map(x=>x[0]);
+let scenMode=null;
+function setScenarioOptions(mode){ // mode: 'vlog' | 'nav'
+ const cur=scen.value;
+ if(scenMode!==mode){
+  const list=mode==='vlog'?VLOG_SC_OPTS:NAV_SC_OPTS;
+  scen.innerHTML=list.map(([val,lab])=>'<option value="'+val+'">'+lab+'</option>').join('');
+  let val=list.some(x=>x[0]===cur)?cur:(mode==='vlog'?'front_walk':'normal');
+  if(mode==='nav'&&val==='tour'&&scn.value!=='apartment')val='normal';
+  scen.value=val; scenMode=mode;
+ }
+ if(mode==='nav'&&scen.value==='tour'&&scn.value!=='apartment')scen.value='normal';
 }
-function syncFollowUI(){const f=policy.value.startsWith('follow');
- scen.style.display=f?'':'none';scenlb.style.display=f?'':'none';
- dens.style.display=f?'':'none';denslb.style.display=f?'':'none'}
+async function previewScene(){
+ const body={policy:policy.value,scene:scn.value,
+  scenario:scen.value,dens:+dens.value,seed:+seed.value};
+ let r=await post('/api/preview',body);
+ if(r&&r.busy){
+  // 有回合 / 批量正在跑：服务端会拒绝预览（旧逻辑直接静默忽略 → 切了策略
+  // 场景不跟着变）。这里先停掉在跑的回合，再重试预览，保证切换即时生效。
+  await post('/api/stop');
+  for(let i=0;i<25&&r&&r.busy;i++){
+   await new Promise(z=>setTimeout(z,120));
+   r=await post('/api/preview',body);
+  }
+ }
+ if(r&&r.error)statusEl.innerHTML='<span class="bad">场景预览: '+r.error+'</span>';
+}
+function syncFollowUI(){const v=policy.value.startsWith('vlog_');
+ // 页面只保留跟随 / 跟拍策略：遮挡场景（或跟拍场景）始终可见，人群密度仅跟随臂可见
+ scen.style.display='';scenlb.style.display='';
+ dens.style.display=v?'none':'';denslb.style.display=v?'none':'';
+ scenlb.querySelector('label').textContent=v?'跟拍场景':'遮挡场景';
+ setScenarioOptions(v?'vlog':'nav');
+ if(v)document.getElementById('dens').value='0';
+ // 对比基线只留同族（跟随 vs 跟拍），避免跨口径配对
+ for(const o of refpol.options)o.disabled=!!o.value&&!o.value.startsWith(v?'vlog_':'follow_');
+ if(refpol.selectedOptions[0]&&refpol.selectedOptions[0].disabled)refpol.value='';}
 policy.onchange=()=>{syncFollowUI();previewScene()};
 syncFollowUI();   // 默认策略即跟随 → 首屏就显示「遮挡场景 / 人群密度」档位
-scn.onchange=previewScene;scen.onchange=previewScene;dens.onchange=previewScene;
-function start(){post('/api/start',{policy:policy.value,seed:+seed.value,level:level.value||null,scenario:scen.value,scene:scn.value,degrade:deg.value,pose:+pose.value,dens:+dens.value}).then(r=>{if(r&&r.ok)seed.value=+seed.value+1})}
-function batch(){post('/api/batch',{policy:policy.value,n:+n.value,repeats:(+rep.value||1),
- ref_policy:(refpol.value||null),level:level.value||null,scenario:scen.value,scene:scn.value,
+previewScene();   // 首屏场景与下拉框所选策略一致（避免刷新后还挂着上一轮的策略/场景）
+function onSceneChange(){
+ // 非 Vlog 跟随：tour 只适用于公寓，切到其他场景自动回 normal；Vlog 场景直接随所选布局重建
+ if(!policy.value.startsWith('vlog_')&&scen.value==='tour'&&scn.value!=='apartment')scen.value='normal';
+ previewScene();
+}
+scn.onchange=onSceneChange;scen.onchange=previewScene;dens.onchange=previewScene;
+function start(){post('/api/start',{policy:policy.value,seed:+seed.value,scenario:scen.value,scene:scn.value,degrade:deg.value,pose:+pose.value,dens:+dens.value}).then(r=>{if(r&&r.ok)seed.value=+seed.value+1})}
+function runBatch(){post('/api/batch',{policy:policy.value,n:+n.value,repeats:(+rep.value||1),
+ ref_policy:(refpol.value||null),scenario:scen.value,scene:scn.value,
  degrade:deg.value,pose:+pose.value,dens:+dens.value})}
 function stopB(){post('/api/stop')}
 // ---- 界面显示层中文化（仅显示；喂给模型的仍是训练句式「去green的植物旁边」）----
 // 训练集句式就是中英参杂（voice_server 归一化把颜色词映射成英文，逐字对齐训练集），
 // 模型输入不改 ⇒ 无需重训；这里只把观众看到的英文颜色词显示成中文。
 const ZHC={red:'红色',green:'绿色',blue:'蓝色',yellow:'黄色',white:'白色',
- black:'黑色',purple:'紫色',orange:'橙色'};
-function zh(s){return s?s.replace(/\b(red|green|blue|yellow|white|black|purple|orange)\b/g,
+ black:'黑色',purple:'紫色',orange:'橙色',cyan:'青色'};
+function zh(s){return s?s.replace(/\b(red|green|blue|yellow|white|black|purple|orange|cyan)\b/g,
  m=>ZHC[m]||m):s}
-// ---- 语音：浏览器录音(16k 单声道 WAV) → /api/voice → 自动用归一化指令启动 SmolVLA 回合 ----
-async function recWav(sec){
- const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
- const ac=new AudioContext({sampleRate:16000});await ac.resume();
- const src=ac.createMediaStreamSource(stream),proc=ac.createScriptProcessor(4096,1,1),buf=[];
- proc.onaudioprocess=e=>{buf.push(new Float32Array(e.inputBuffer.getChannelData(0)))};
- src.connect(proc);proc.connect(ac.destination);
- await new Promise(r=>setTimeout(r,sec*1000));
- proc.disconnect();src.disconnect();stream.getTracks().forEach(t=>t.stop());ac.close();
- let n=0;buf.forEach(b=>n+=b.length);const pcm=new Float32Array(n);let o=0;buf.forEach(b=>{pcm.set(b,o);o+=b.length});
- const sr=ac.sampleRate,len=pcm.length,bw=new ArrayBuffer(44+len*2),v=new DataView(bw);
- const ws=(i,s)=>{for(let j=0;j<s.length;j++)v.setUint8(i+j,s.charCodeAt(j))};
- ws(0,'RIFF');v.setUint32(4,36+len*2,true);ws(8,'WAVE');ws(12,'fmt ');v.setUint32(16,16,true);
- v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);
- v.setUint16(32,2,true);v.setUint16(34,16,true);ws(36,'data');v.setUint32(40,len*2,true);
- for(let i=0;i<len;i++){const s=Math.max(-1,Math.min(1,pcm[i]));v.setInt16(44+i*2,s<0?s*0x8000:s*0x7FFF,true)}
- const u8=new Uint8Array(bw);let s2='';for(let i=0;i<u8.length;i+=8192)s2+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));
- return btoa(s2);}
-async function voice(){
- vstate.textContent='🎤 录音中(4s)，请说指令…';
- try{var b64=await recWav(4)}catch(e){vstate.innerHTML='<span class="bad">麦克风不可用：需 localhost 或 HTTPS（SSH 隧道 -L 8020 后访问 http://localhost:8020）。可用手动输入。</span>';return}
- vstate.textContent='识别中…';const r=await post('/api/voice',{wav_b64:b64});
- if(r.error){vstate.innerHTML='<span class="bad">'+r.error+'</span>';return}
- vstate.innerHTML='听到「'+r.text+'」→ 指令「'+zh(r.instruction)+'」 ('+r.latency_ms+'ms'+(r.note&&r.note!=='直通'?'，'+r.note:'')+')'+(r.ok?'':' <span class="bad">不可用</span>');
- if(r.ok){policy.value='vla';post('/api/start',{policy:'vla',seed:+seed.value,instruction:r.instruction}).then(q=>{if(q&&q.ok)seed.value=+seed.value+1})}}
-function sendText(){const t=saytext.value.trim();if(!t)return;
- // 文字指令是导航任务：若当前选的是跟随策略，指令会被后端忽略（仍跟着人走）
- // —— 与语音路径一致，自动切到 SmolVLA 导航策略
- let p=policy.value;
- if(p.startsWith('follow')){p='vla';policy.value='vla';scen.style.display='none';
-  vstate.innerHTML='指令「'+t+'」（跟随策略不接收指令，已自动切换 SmolVLA）';}
- else vstate.textContent='指令「'+t+'」';
- post('/api/start',{policy:p,seed:+seed.value,instruction:t,scenario:scen.value,scene:scn.value,degrade:deg.value}).then(r=>{if(r&&r.ok)seed.value=+seed.value+1})}
 // ================= 2D 户型图（矢量绘制，像真实房型图） =================
 const FURN={chair:['#cd6b5c','#9c463a'],table:['#b98a5a','#8a6236'],sofa:['#6e87c4','#4a5f96'],
  bed:['#8fa3d9','#63779f'],shelf:['#8b7355','#644f38'],plant:['#5fa46b','#3f7a4a'],
@@ -465,7 +466,9 @@ function draw(s){const c=map.getContext('2d');
   c.strokeStyle='#1f9d4d';c.lineWidth=1.6;c.beginPath();c.arc(gx,gy,7,0,Math.PI*2);c.stroke();
   c.fillStyle='rgba(35,185,90,.9)';c.beginPath();c.arc(gx,gy,3.2,0,Math.PI*2);c.fill()}
  if(s.target){const tx=X(s.target[0]),ty=Y(s.target[1]);
-  c.fillStyle='#e0492f';c.strokeStyle='#fff';c.lineWidth=1.4;
+  const tg=(s.ppl||[]).find(p=>p.target);
+  const upc=tg&&PCOL3[tg.upper]?'#'+PCOL3[tg.upper].toString(16).padStart(6,'0'):'#e0492f';
+  c.fillStyle=upc;c.strokeStyle='#fff';c.lineWidth=1.4;
   c.beginPath();c.arc(tx,ty,6.5,0,Math.PI*2);c.fill();c.stroke()}
  // 机器人（白描边箭头，浅底上也清楚）
  if(s.pose){c.save();c.translate(X(s.pose[0]),Y(s.pose[1]));c.rotate(-s.pose[2]);
@@ -489,6 +492,9 @@ let renderer,cam3,scene3,controls,statG,dyn={},statKey='',camR,camFP;
 // （与 sim.sensors 里机器人相机的参数一致），这样拍到的家具造型/颜色
 // 和 3D 视图完全同源，不再是后端软件渲染画出来的方盒。
 const CAM_HFOV=64.5,CAM_H=0.35,CAM_W=320,CAM_HH=240;
+// 人手视角（Vlog 跟拍策略的「电子平视」）：相机抬到人手持相机的高度，
+// 画面就像「一个人在你前面（正面跟拍）或后面（后随）举着相机拍你」
+const CAM_HAND=1.45;
 function init3d(){
  renderer=new THREE.WebGLRenderer({antialias:true,canvas:gl});
  renderer.setSize(640,480,false);renderer.setPixelRatio(window.devicePixelRatio);
@@ -560,8 +566,38 @@ function furn(o,col){
   g.add(bx(2*hw*.6,.05,.22,M(0x33313a),0,h*.025,0));
  }else g.add(bx(2*hw,h,2*hw,cbody,0,h/2,0));
  g.position.set(o.xy[0],0,o.xy[1]);return g}
-function buildStatic(m){
- if(statG){scene3.remove(statG);
+// ================= 3D 人物（真人比例人形，上衣/裤子按指令外观上色） =================
+// 此前是「圆柱+球」的固定红衣人，指令「跟拍穿紫上衣、青裤子的人」
+// 在场景里找不到对应的人；现在按目标外观实时上色，
+// 颜色值与 sim.sensors.VLOG_COLORS（合成相机渲染）同源，三视图一致。
+const PCOL3={red:0xcd2d2d,blue:0x2852cd,green:0x2daa46,yellow:0xe6c62d,
+ purple:0x963ec8,cyan:0x23bec8,white:0xeeeeee,black:0x34343a};
+const PCOL_SKIN=0xd8aa86,PCOL_HAIR=0x2a221e;
+function makePerson(upper,lower){
+ const g=new THREE.Group();
+ const mat=c=>new THREE.MeshStandardMaterial({color:c,roughness:.75});
+ const skin=mat(PCOL_SKIN),shirt=mat(upper),pants=mat(lower);
+ const legL=new THREE.Mesh(new THREE.CylinderGeometry(.055,.05,.78,10),pants);
+ legL.position.set(-.09,.39,0);legL.castShadow=true;g.add(legL);
+ const legR=legL.clone();legR.position.x=.09;g.add(legR);
+ const torso=new THREE.Mesh(new THREE.CylinderGeometry(.16,.13,.5,12),shirt);
+ torso.position.y=1.03;torso.castShadow=true;g.add(torso);
+ const armL=new THREE.Mesh(new THREE.CylinderGeometry(.045,.04,.5,8),shirt);
+ armL.position.set(-.21,1.02,0);armL.rotation.z=.1;armL.castShadow=true;g.add(armL);
+ const armR=armL.clone();armR.position.x=.21;armR.rotation.z=-.1;g.add(armR);
+ const handL=new THREE.Mesh(new THREE.SphereGeometry(.05,8,6),skin);
+ handL.position.set(-.25,.76,0);g.add(handL);
+ const handR=handL.clone();handR.position.x=.25;g.add(handR);
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.11,14,12),skin);
+ head.position.y=1.44;head.castShadow=true;g.add(head);
+ const hair=new THREE.Mesh(new THREE.SphereGeometry(.118,14,10,0,Math.PI*2,0,Math.PI*.55),
+  mat(PCOL_HAIR));
+ hair.position.y=1.45;g.add(hair);
+ const footL=new THREE.Mesh(new THREE.BoxGeometry(.09,.05,.2),mat(0x22222a));
+ footL.position.set(-.09,.025,.05);g.add(footL);
+ const footR=footL.clone();footR.position.x=.09;g.add(footR);
+ return g}
+function buildStatic(m){ if(statG){scene3.remove(statG);
   statG.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material&&o.material.dispose)o.material.dispose()})}
  statG=new THREE.Group();
  const cx=(m.b[0]+m.b[1])/2,cz=(m.b[2]+m.b[3])/2;
@@ -589,18 +625,14 @@ function buildStatic(m){
  cells.forEach((idx,i)=>{const r=(idx/W)|0,c=idx%W;
   m4.setPosition(m.b[0]+(c+.5)*cell,.9,m.b[2]+(r+.5)*cell);inst.setMatrixAt(i,m4)});
  inst.castShadow=true;inst.receiveShadow=true;statG.add(inst);
- // 目标（绿球）与被跟随者（红衣人形）
+ // 目标（绿球）与被跟随者（真人比例人形）
  dyn.goal=new THREE.Mesh(new THREE.SphereGeometry(.13,16,12),
   new THREE.MeshStandardMaterial({color:0x22cc44,emissive:0x116622}));
  dyn.goal.visible=false;statG.add(dyn.goal);
- dyn.person=new THREE.Group();
- const body=new THREE.Mesh(new THREE.CylinderGeometry(.16,.2,1.1,12),
-  new THREE.MeshStandardMaterial({color:0xcc3327,roughness:.7}));
- body.position.y=.62;body.castShadow=true;dyn.person.add(body);
- const head=new THREE.Mesh(new THREE.SphereGeometry(.12,12,10),
-  new THREE.MeshStandardMaterial({color:0xe8c39a}));
- head.position.y=1.32;dyn.person.add(head);
+ dyn.person=makePerson(0xcd2d2d,0x34343a);
+ dyn.personKey='red/black';
  dyn.person.visible=false;statG.add(dyn.person);
+ dyn.ppl=new THREE.Group();dyn.pplKey='';dyn.ppl.visible=false;statG.add(dyn.ppl);
  // 轨迹线 / 激光线
  dyn.traj=new THREE.Line(new THREE.BufferGeometry(),
   new THREE.LineBasicMaterial({color:0x44aaff}));
@@ -623,6 +655,20 @@ function updateDyn(s){
  if(!dyn.robot)return;
  if(s.goal){dyn.goal.visible=true;dyn.goal.position.set(s.goal[0],.15,s.goal[1])}else dyn.goal.visible=false;
  if(s.target){dyn.person.visible=true;dyn.person.position.set(s.target[0],0,s.target[1])}else dyn.person.visible=false;
+ // 人物上色/朝向 + 行人：外观载荷 ppl（web_sim.py people_payload）与指令同源
+ const ppl=s.ppl||[];
+ const tg=ppl.find(p=>p.target);
+ if(tg){const key=tg.upper+'/'+tg.lower;
+  if(dyn.personKey!==key){dyn.personKey=key;
+   dyn.person.clear();dyn.person.add(makePerson(PCOL3[tg.upper]||0x888888,PCOL3[tg.lower]||0x34343a))}
+  if(tg.h!=null)dyn.person.rotation.y=Math.PI/2-tg.h}
+ const others=ppl.filter(p=>!p.target);
+ const pk=others.map(p=>[p.x,p.y,p.h,p.upper,p.lower].join(',')).join(';');
+ if(pk!==dyn.pplKey){dyn.pplKey=pk;
+  while(dyn.ppl.children.length)dyn.ppl.remove(dyn.ppl.children[0]);
+  for(const p of others){const g=makePerson(PCOL3[p.upper]||0x888888,PCOL3[p.lower]||0x34343a);
+   g.position.set(p.x,0,p.y);if(p.h!=null)g.rotation.y=Math.PI/2-p.h;dyn.ppl.add(g)}}
+ dyn.ppl.visible=dyn.ppl.children.length>0;
  // 机器人的位置/朝向由 anim 循环按平滑位姿每帧写（见 smoothPose），这里不设，
  // 否则 10 Hz 的快照会把 60 Hz 的平滑结果来回打断
  if(s.traj&&s.traj.length)dyn.traj.geometry.setFromPoints(s.traj.map(p=>new THREE.Vector3(p[0],.06,p[1])));
@@ -632,16 +678,46 @@ function updateDyn(s){
 init3d();
 // 快照 10 Hz、渲染 60 Hz：位姿做指数平滑，机器人/相机/激光一起顺滑移动
 let latestPose=null,sp=null;
+// 电子平视（D3）：vlog_front_view / vlog_full 的虚拟相机按 pitch_used 上仰。
+// 选策略但回合未跑时用标称值 18.35°（与 live.pitch_req 一致量级）；
+// 非 D3 策略（含 vlog_front 原始机位、跟随臂）保持水平视角
+let fpPitchT=0,fpPitch=0,camHand=false,camAim=null;
+function updPitch(s){
+ // 回合在跑时跟随实际运行的策略；空闲/已完成时按下拉框当前所选（选中即生效，
+ // 不必等场景预览返回——否则快照里残留的上一回合 vlog 策略会压住新选择）
+ const idle=!(s.mode==='running'||s.mode==='batch');
+ const p=idle?policy.value:(s.policy||'');
+ // 电子平视（use_view 的 Vlog 策略）→ 人手视角：像一个人在前/后举着相机拍；
+ // 其余（无构图纠正的 vlog_front / vlog_rear、后随跟随、导航找物）→ 低位车载相机
+ camHand=/^(vlog_front_view|vlog_full|vlog_color_only|vlog_nearest|vlog_oracle)$/.test(p);
+ camAim=(s.target&&s.target.length===2)?s.target:null;
+ const d3=/^(vlog_front_view|vlog_full)$/.test(p);
+ fpPitchT=(d3&&!idle&&s.live&&s.live.pitch_used!=null)?s.live.pitch_used:(d3?18.35:0)}
 function smoothPose(){const p=latestPose;if(!p)return null;
  if(!sp||Math.hypot(p[0]-sp[0],p[1]-sp[1])>2)sp=[p[0],p[1],p[2]];   // 切场景等大跳变直接归位
  else{const k=.25,d=((p[2]-sp[2]+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;
   sp[0]+=(p[0]-sp[0])*k;sp[1]+=(p[1]-sp[1])*k;sp[2]+=d*k}
  return sp}
 (function anim(){requestAnimationFrame(anim);controls.update();
+ fpPitch+=(fpPitchT-fpPitch)*.08;
  const p=smoothPose();
  if(p&&dyn.robot){dyn.robot.position.set(p[0],0,p[1]);dyn.robot.rotation.y=-p[2];
-  camFP.position.set(p[0],CAM_H,p[1]);              // 车载相机 = 车头朝向前视
-  camFP.lookAt(p[0]+Math.cos(p[2]),CAM_H,p[1]+Math.sin(p[2]));
+  const dxy=camAim?[camAim[0]-p[0],camAim[1]-p[1]]:null;
+  const dAim=dxy?Math.hypot(dxy[0],dxy[1]):0;
+  if(camHand){                                       // 人手视角（跟拍 / 跟随）
+   // 相机抬到人手持高度 1.45 m，平视对准被跟拍者：头顶固定在画面上三分之一，
+   // 画面就是「一个人举着相机站在你前面（正面跟拍）或后面（后随）拍的视角」
+   camFP.position.set(p[0],CAM_HAND,p[1]);
+   if(dxy&&dAim>0.35){
+    const aimY=Math.max(.55,1.55-.114*dAim);
+    camFP.lookAt(camAim[0],aimY,camAim[1]);
+   }else camFP.lookAt(p[0]+Math.cos(p[2]),CAM_HAND,p[1]+Math.sin(p[2]));
+  }else{                                             // 真车载相机（导航等）
+   camFP.position.set(p[0],CAM_H,p[1]);             // 车载相机 = 车头朝向前视
+   // D3 电子平视：视线上仰 fpPitch 度（平滑过渡，避免 10 Hz 快照带来的抖动）
+   const pr=fpPitch*Math.PI/180;
+   camFP.lookAt(p[0]+Math.cos(p[2]),CAM_H+Math.tan(pr),p[1]+Math.sin(p[2]));
+  }
   camR.render(scene3,camFP)}
  renderer.render(scene3,cam3)})();
 // ================= 主循环 =================
@@ -652,6 +728,7 @@ function render(s){
  if(s.map_meta){lastMM=s.map_meta;lastMV=s.map_v}
  s.map_meta=lastMM;
  if(s.pose)latestPose=s.pose;        // 动画循环据此驱动机器人 + 车载相机
+ updPitch(s);                        // 电子平视：D3 策略按 pitch_used 抬升车载相机
  draw(s);
  const m=s.map_meta;
  if(m&&m.walls){const key=m.name+'|'+m.b.join(',')+'|'+m.walls.length+'|'+(m.objs||[]).length;
@@ -668,9 +745,12 @@ function render(s){
   (s.live.optim?' | <span class="mem">记忆缺区·乐观补全</span>':'');
  else if(s.mode==='running'&&s.live)st+='<br>跟随实时: 距离 '+s.live.dist.toFixed(2)+' m | '+
   (s.live.visible?'<span class="ok">可见</span>':'<span class="bad">丢失(扫描中)</span>')+' | '+
-  (s.live.in_band?'<span class="ok">带内 [0.9, 2.6]</span>':'<span class="bad">带外</span>')+
-  (s.live.rho!=null?' | 拥挤度 ρ(2m): '+s.live.rho+' 人':'')+
-  (s.live.stage?'<br>阶段机: <span class="big mem">'+s.live.stage+'</span>':'');
+  (s.live.in_band?'<span class="ok">带内 '+((s.live.front_ok!==undefined)?'[2.85, 3.9]':'[0.9, 2.6]')+'</span>':'<span class="bad">带外</span>')+
+  (s.live.rho!=null&&s.live.front_ok===undefined?' | 拥挤度 ρ(2m): '+s.live.rho+' 人':'')+
+  (s.live.front_ok!==undefined?(' | '+(s.live.front_ok?'<span class="ok">正面</span>':'<span class="bad">非正面</span>')+
+    ' | 仰角纠偏 '+s.live.view_pitch_err.toFixed(1)+'° | 构图 '+(s.live.composition_ok?'<span class="ok">通过</span>':'<span class="bad">未通过</span>')+
+    ' | 选中 '+(s.live.selected?(s.live.selected[0]+'/'+s.live.selected[1]):'—')+' | 切换 '+s.live.switches):'' )+
+  (s.live.stage?'<br>阶段/模式: <span class="big mem">'+s.live.stage+'</span>':'');
  if(s.mode==='running')st+='<br><span class="big run">▶ 运行中…</span>';
  if(s.mode==='stopped')st+='<br><span class="big stopc">⏹ 已手动停止（第 '+s.step+' 步）</span>';
  if(s.mode==='done'&&r&&r.follow)st+='<br>'+(r.success?'<span class="ok big">✔ 跟随完成</span>':
@@ -678,6 +758,8 @@ function render(s){
  '±'+r.err_std+' m<br>可见率: '+r.vis_rate+'% | 丢失: '+r.n_loss+' 次 | 恢复中位: '+
  r.rec_ms_median+' ms | 碰撞: '+r.n_collide+
  (r.rho!=null?' | 拥挤度 ρ: '+r.rho+' 人':'');
+ if(s.mode==='done'&&r&&r.vlog)st+='<br>FrontTCR: '+(100*r.FrontTCR).toFixed(1)+`% | 构图通过: `+(100*r.composition_pass_rate).toFixed(1)+
+  `% | 仰角纠偏: `+r.view_pitch_err_deg+`° | 选错率: `+(100*r.wrong_sel_rate).toFixed(1)+`% | 切换: `+r.switches;
  if(s.mode==='done'&&r&&r.stage_time)st+='<br>阶段停留: '+
   Object.entries(r.stage_time).map(([k,v])=>k+' '+v+'s').join(' | ')+
   '<br>三级脱困: L1 '+r.unstick.L1+' 次 | L2 '+r.unstick.L2+' 次 | L3 '+
@@ -702,18 +784,24 @@ function render(s){
  s.batch.spl+' | NE '+s.batch.ne+' m'+
  (s.mode==='stopped'?'<br><span class="stopc">⏹ 批量评测已手动停止（部分结果仍可参考）</span>':'');
  const bs=s.batch.stats;
- if(bs){b+='<table><tr><th>场景</th><th>n</th><th>SR [95%CI]</th><th>轮均值±σ</th><th>SPL</th><th>NE</th>'+
- (bs.pooled&&bs.pooled.TCR!=null?'<th>TCR</th>':'')+'</tr>';
+ if(bs){const isV=!!(bs.pooled&&bs.pooled.FrontTCR!=null);
+  b+='<table><tr><th>场景</th><th>n</th><th>SR [95%CI]</th><th>轮均值±σ</th><th>SPL</th><th>NE</th>'+
+ (bs.pooled&&bs.pooled.TCR!=null?'<th>TCR</th>':'')+
+ (isV?'<th>FrontTCR</th><th>构图</th><th>仰角纠偏</th><th>选错率</th>':'')+'</tr>';
+  const vcells=p=>isV?('<td>'+(p.FrontTCR!=null?(100*p.FrontTCR).toFixed(1)+'%':'—')+'</td><td>'+
+   (p.composition!=null?(100*p.composition).toFixed(1)+'%':'—')+'</td><td>'+
+   (p.vpitch!=null?p.vpitch.toFixed(1)+'°':'—')+'</td><td>'+
+   (p.wrong_sel!=null?(100*p.wrong_sel).toFixed(1)+'%':'—')+'</td>'):'';
   const rowsHtml=[];
   for(const sc in bs.per_scene){const p=bs.per_scene[sc];
    rowsHtml.push('<tr><td>'+sc+'</td><td>'+p.n+'</td><td>'+p.SR+'% ['+p.SR_lo+', '+p.SR_hi+']</td><td>'+
    (p.rep_SR_mean!=null?(p.rep_SR_mean+'% ± '+p.rep_SR_std):'—')+'</td><td>'+
    (p.SPL!=null?p.SPL:'—')+'</td><td>'+(p.NE!=null?p.NE:'—')+'</td>'+
-   (p.TCR!=null?'<td>'+p.TCR+'%</td>':'')+'</tr>');}
+   (p.TCR!=null?'<td>'+p.TCR+'%</td>':'')+vcells(p)+'</tr>');}
   if(bs.pooled&&bs.pooled.n){const p=bs.pooled;
    rowsHtml.push('<tr><td><b>合并</b></td><td>'+p.n+'</td><td>'+p.SR+'% ['+p.SR_lo+', '+p.SR_hi+']</td><td>—</td><td>'+
    (p.SPL!=null?p.SPL:'—')+'</td><td>'+(p.NE!=null?p.NE:'—')+'</td>'+
-   (p.TCR!=null?'<td>'+p.TCR+'%</td>':'')+'</tr>');}
+   (p.TCR!=null?'<td>'+p.TCR+'%</td>':'')+vcells(p)+'</tr>');}
   b+=rowsHtml.join('')+'</table>';
   if(bs.mcnemar)b+='<div>配对 McNemar（vs '+s.batch.ref+'）: p='+bs.mcnemar.p+
    '（不一致 '+bs.mcnemar.n10+' vs '+bs.mcnemar.n01+'，n='+bs.mcnemar.n+'）</div>';
@@ -721,7 +809,7 @@ function render(s){
  if(s.batch.rows&&s.batch.rows.length){b+='<table><tr><th>#</th><th>指令</th><th>SR</th><th>NE</th></tr>'+
  s.batch.rows.map((r,i)=>'<tr><td>'+(s.batch.done-s.batch.rows.length+i+1)+'</td><td>'+zh(r.instruction||'—')+
  '</td><td>'+(r.success?'✔':'✘')+'</td><td>'+(r.ne!=null?r.ne.toFixed(2):('TCR '+(r.TCR!=null?r.TCR+'%':'—')))+'</td></tr>').join('')+'</table>'}
- batch.innerHTML=b}
+ document.getElementById('batch').innerHTML=b}
 // 兜底轮询：SSE 断开（隧道抖动 / 被中间代理缓冲）时自动接管，演示不中断
 async function loop(){
  if(esOn){setTimeout(loop,300);return}
