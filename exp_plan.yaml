@@ -561,12 +561,12 @@ experiments:
       特征消费）。
     implementation:
       - sim/perception.py: PolarBEV 类（~50 行，复用 TargetMemory 世界
-        投影/merge 骨架）+ target_features mode="bev" 分支（~10 行）+
-        DET_DIM["bev"]=52
+          投影/merge 骨架）+ target_features mode="bev" 分支（~10 行）+
+          DET_DIM["bev"]=52
       - sim/gen_dataset.py: --det-features-mode bev（mem 同款三处，
-        ~10 行）
+          ~10 行）
       - smolvla_finetune_sim.py: closed_loop_sr_batch/closed_loop_sr 的
-        memory 构造扩 bev（~8 行）；StateNorm 适配 52 维自动
+          memory 构造扩 bev（~8 行）；StateNorm 适配 52 维自动
       - scripts/eval_ft_models.py: 闭环 memory 构造扩 bev（~6 行）
       - 冒烟：2 回合采集 + 3 步训练 + 2 回合评测（含 step-0 quick eval
         防 NaN 回归）
@@ -798,9 +798,9 @@ experiments:
     variables:
       arm: ft_homoSW10k（nav_homoSW.h5 = nav_gtSW.h5 同轨迹重提 homo 20 维
            det_feat；训练协议与 E18 完全一致）
-      feature: [tgt 4] ++ [mem 4] ++ [方位剖面 12] = 20 维（DET_DIM["homo"]=20）
-      fixed: {steps: 10000, batch: 8, lr: 1e-4, chunk: 50, lora_r: 8,
-              train_seed: 2026, 数据轨迹 = E18 nav_gtSW 同一轨迹库}
+      feature: "[tgt 4] ++ [mem 4] ++ [方位剖面 12] = 20 维（DET_DIM['homo']=20）"
+      fixed: "steps: 10000, batch: 8, lr: 1e-4, chunk: 50, lora_r: 8,
+              train_seed: 2026, 数据轨迹 = E18 nav_gtSW 同一轨迹库"
     info_boundary: >
       非特权：mem 与剖面全部来自「学生可见的检测流 + 里程计位姿」沿示范
       轨迹的重放，与真机可用信息一致；不含真值目标位置（E18 同轨迹库

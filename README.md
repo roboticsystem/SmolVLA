@@ -46,7 +46,7 @@ SmolVLA/
 ├── smolvla_idas.py            # E5 IDAS 辅助监督
 ├── web_sim.py / web_sim.html  # 网页版仿真演示（在线演示后端 :8020，static/ 为前端依赖）
 ├── sim/                       # 语义导航仿真测试床（E1，纯 Python：numpy+h5py）
-├── exp_plan.yaml              # 实验事前登记（E1–E20 + P18-real，含 outcome 与阴性结果归档）
+├── exp_plan.yaml              # 实验事前登记（27 条目：E1–E24 主线与补充 + P18-real + AUDIT 归档，含 outcome 与阴性结果）
 ├── scripts/
 │   ├── train/                 # LoRA / IDAS / 蒸馏 / chunk / DAgger
 │   ├── deploy/                # ONNX 导出 / INT8 量化 / 基准 / 算子普查
@@ -117,7 +117,7 @@ python scripts/eval_vlog_view.py  --episodes 3 --workers 16
 
 ## 实验规范
 
-- 事前登记：`exp_plan.yaml`（21 条目，含 blocker 与 unblock 条件）
+- 事前登记：`exp_plan.yaml`（27 条目，含 blocker 与 unblock 条件）
 - 统计：≥5 随机种子、配对检验（精确 McNemar / bootstrap 4000 次）、Holm 族校正
 - 阴性结果全部归档（12 条），防止过度声称
 
