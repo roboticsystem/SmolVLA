@@ -1552,6 +1552,9 @@ class VlogPolicy:
     def __init__(self, use_front=True, use_view=False, use_reid=True,
                  oracle=False, selection_mode="full", use_appearance=None,
                  use_memory=None, use_motion=None, use_hysteresis=None,
+                 gate_lost_s=0.40, head_flip_k=0, vel_smooth=0.0,
+                 front_anchor="velocity", cue_k=3, cue_tol_deg=35.0,
+                 cue_gain=0.15,
                  k_ang=1.9, k_v=1.0, search_w=0.9,
                  v_frac=0.95, rear_safe=0.58):
         self.use_front = bool(use_front)
@@ -1562,6 +1565,13 @@ class VlogPolicy:
         self.use_memory = True if use_memory is None else bool(use_memory)
         self.use_motion = True if use_motion is None else bool(use_motion)
         self.use_hysteresis = True if use_hysteresis is None else bool(use_hysteresis)
+        self.gate_lost_s = float(gate_lost_s)
+        self.head_flip_k = int(head_flip_k)
+        self.vel_smooth = float(vel_smooth)
+        self.front_anchor = str(front_anchor)
+        self.cue_k = int(cue_k)
+        self.cue_tol_deg = float(cue_tol_deg)
+        self.cue_gain = float(cue_gain)
         self.k_ang = float(k_ang)
         self.k_v = float(k_v)
         self.search_w = float(search_w)
@@ -1603,17 +1613,27 @@ class VlogPolicy:
         self._last_txy = None
         self._in_front_mode = False
         self._heading_est = None
+        self._flip_cand = None
+        self._flip_n = 0
+        self._vel_ema = None
+        self._anchor = None
+        self._cue_cand = None
+        self._cue_n = 0
         self._last_seen_t = -1e9
         self._low_back_n = 0
         self._nav_rot = False
         self._nav_rot_t = 0.0
         self.stats = {"switches": 0, "wrong_sel_steps": 0, "sel_steps": 0}
         if not self.oracle:
+            tkw = {}
+            if self.selection_mode == "gated":
+                tkw["gate_lost_s"] = self.gate_lost_s
             self.tracker = make_target_tracker(
                 mode=self.selection_mode,
                 instruction=self.instruction or "", dt=self.dt,
                 use_appearance=self.use_reid, use_memory=self.use_memory,
-                use_motion=self.use_motion, use_hysteresis=self.use_hysteresis)
+                use_motion=self.use_motion, use_hysteresis=self.use_hysteresis,
+                **tkw)
 
     @staticmethod
     def _obs_pose(obs):
@@ -1657,10 +1677,46 @@ class VlogPolicy:
         # 这里把「运动目标」的速度门槛提到 0.10 m/s（演示行走 0.16 m/s），
         # 并把「低 back 翻转」门槛提到 40 帧；正式评测分支阈值不变。
         layout = bool(getattr(env, "layout_mode", False))
+        vel_use = vel
+        if self.vel_smooth > 0.0:
+            # 速度向量指数平滑（E30 探索臂）：抑制卡尔曼速度方向逐帧抖动
+            if self._vel_ema is None:
+                self._vel_ema = np.asarray(vel, float).copy()
+            else:
+                a_s = float(self.vel_smooth)
+                self._vel_ema = a_s * self._vel_ema + (1.0 - a_s) * np.asarray(vel, float)
+            vel_use = self._vel_ema
+            vnorm = float(np.linalg.norm(vel_use))
         if vnorm > (0.10 if layout else 0.05):
             # 运动目标：用强低通轨迹回归的世界速度方向（稳定、抗量化抖动）
-            heading = float(np.arctan2(vel[1], vel[0]))
-            self._heading_est = heading
+            cand = float(np.arctan2(vel_use[1], vel_use[0]))
+            if self.head_flip_k > 0 and self._heading_est is not None:
+                # E29 方向确认迟滞：>60° 的朝向突变需连续 K 帧自洽才接受
+                d_flip = abs(_wrap(cand - float(self._heading_est)))
+                if d_flip <= np.deg2rad(60.0):
+                    heading = cand
+                    self._heading_est = heading
+                    self._flip_cand = None
+                    self._flip_n = 0
+                else:
+                    if (self._flip_cand is not None and
+                            abs(_wrap(cand - float(self._flip_cand))) <= np.deg2rad(45.0)):
+                        self._flip_n += 1
+                    else:
+                        self._flip_cand = cand
+                        self._flip_n = 1
+                    if self._flip_n >= self.head_flip_k:
+                        heading = cand
+                        self._heading_est = heading
+                        self._flip_cand = None
+                        self._flip_n = 0
+                    else:
+                        heading = float(self._heading_est)
+                        self.stats["head_flips_suppressed"] = \
+                            int(self.stats.get("head_flips_suppressed", 0)) + 1
+            else:
+                heading = cand
+                self._heading_est = heading
             self._low_back_n = 0
         elif det is not None and det.front == "back":
             # 低速/静止且多次看到背面（停步掉头）→ 新朝向背对机器人（防抖）
@@ -1700,6 +1756,7 @@ class VlogPolicy:
         return {
             "xy": xy, "bearing": bearing, "dist": dist, "seen": det is not None,
             "front": det.front if det is not None else "side",
+            "side_sign": float(det.side_sign) if det is not None else 0.0,
             "heading": heading, "vel": vel,
             "appearance": {"upper": sel["upper"], "lower": sel["lower"]},
             "face_px": None if u_face is None else (u_face, v_face, face_h_px),
@@ -1806,13 +1863,59 @@ class VlogPolicy:
             v *= float(np.clip(1.0 - abs(bg_av) / np.deg2rad(110), 0.30, 1.0))
         return v, w
 
+    def _update_anchor(self, sel, pose_xy, tx, ty):
+        """E30 观测驱动机位锚点角：只用正/侧/背类别与 side_sign 更新，不读速度。"""
+        a_robot = float(np.arctan2(pose_xy[1] - ty, pose_xy[0] - tx))
+        if self._anchor is None:
+            # 首帧：任务约定目标初始面向机器人（与既有臂首帧回退一致）
+            self._anchor = a_robot
+        if not sel.get("seen", False):
+            return float(self._anchor)
+        fr = sel.get("front", "side")
+        if fr == "front":
+            phi = a_robot
+        elif fr == "back":
+            phi = _wrap(a_robot + np.pi)
+        else:
+            ss = float(sel.get("side_sign", 0.0))
+            if abs(ss) < 0.5:
+                # 方向模糊（近正面/侧面无符号）：保持锚点
+                self._cue_cand = None
+                self._cue_n = 0
+                return float(self._anchor)
+            # 几何标定：δ=−90°（θ_t=a_robot−π/2）时 side_sign=+1，反之 −1
+            phi = _wrap(a_robot - (np.pi / 2.0) * (1.0 if ss > 0 else -1.0))
+        d = _wrap(phi - float(self._anchor))
+        tol = np.deg2rad(self.cue_tol_deg)
+        if abs(d) <= tol:
+            self._anchor = _wrap(float(self._anchor) + self.cue_gain * d)
+            self._cue_cand = None
+            self._cue_n = 0
+            self.stats["cue_updates"] = int(self.stats.get("cue_updates", 0)) + 1
+        else:
+            if (self._cue_cand is not None and
+                    abs(_wrap(phi - float(self._cue_cand))) <= tol):
+                self._cue_n += 1
+            else:
+                self._cue_cand = phi
+                self._cue_n = 1
+            if self._cue_n >= self.cue_k:
+                self._anchor = phi
+                self._cue_cand = None
+                self._cue_n = 0
+                self.stats["cue_jumps"] = int(self.stats.get("cue_jumps", 0)) + 1
+        return float(self._anchor)
+
     def _front_mode(self, obs, sel, env):
         """人前取位 + 倒退跟拍控制。"""
         pose_xy, th = self._obs_pose(obs)
         tx, ty = float(sel["xy"][0]), float(sel["xy"][1])
         bearing = float(sel["bearing"])
         dist = float(sel["dist"])
-        heading = float(sel["heading"])
+        if self.front_anchor == "cue":
+            heading = self._update_anchor(sel, pose_xy, tx, ty)
+        else:
+            heading = float(sel["heading"])
         # 期望距离：按目标朝向定义的机位点 P_front = target + want * [cos, sin](heading)
         want = getattr(env, "want_dist", VLOG_WANT)
         if hasattr(env, "safe_front_point"):
@@ -2098,6 +2201,46 @@ def make_vlog_policy(name):
         # E27 组合臂：选人沿用 full，状态输出用卡尔曼（见 HybridMemTracker）
         return VlogPolicy(use_front=True, use_view=True, use_reid=True,
                           selection_mode="hybrid")
+    if name == "vlog_gated":
+        # E28 遮挡门控组合臂：lost_for ≥ 0.4 s 才切卡尔曼状态（预注册主门限）
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="gated")
+    if name == "vlog_gated_02":
+        # E28 敏感性：门限 τ = 0.2 s
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="gated", gate_lost_s=0.2)
+    if name == "vlog_gated_08":
+        # E28 敏感性：门限 τ = 0.8 s
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="gated", gate_lost_s=0.8)
+    if name == "vlog_kfpos":
+        # 探索臂（E29 候选）：只替换位置通道（KfPosTracker），速度仍用 full 回归
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="kf_pos")
+    if name == "vlog_vgate":
+        # 探索臂（E29 候选）：滑窗可见率门控遮挡态，遮挡态才切卡尔曼状态
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="vgate")
+    if name == "vlog_hybrid_h":
+        # E29 主臂：hybrid + 朝向速度方向确认迟滞（K=10 帧）
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="hybrid", head_flip_k=10)
+    if name == "vlog_hybrid_h06":
+        # E29 敏感性：K=6 帧
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="hybrid", head_flip_k=6)
+    if name == "vlog_hybrid_h15":
+        # E29 敏感性：K=15 帧
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="hybrid", head_flip_k=15)
+    if name == "vlog_hybrid_s":
+        # 探索臂（E30 候选）：hybrid + 速度向量指数平滑（0.8）
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="hybrid", vel_smooth=0.8)
+    if name == "vlog_cue":
+        # E30 主臂：选人/跟踪与 vlog_full 相同，机位点方向改用观测驱动锚点
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="full", front_anchor="cue")
     if name == "vlog_oracle":
         return VlogPolicyOracle()
     raise KeyError(f"unknown vlog policy: {name}")
@@ -2106,7 +2249,10 @@ def make_vlog_policy(name):
 VLOG_POLICIES = ("vlog_rear", "vlog_front", "vlog_front_view", "vlog_full",
                  "vlog_color_only", "vlog_nearest", "vlog_oracle",
                  "vlog_sort", "vlog_bytetrack", "vlog_kf_mem", "vlog_bev_mem",
-                 "vlog_hybrid")
+                 "vlog_hybrid", "vlog_gated", "vlog_gated_02", "vlog_gated_08",
+                 "vlog_kfpos", "vlog_vgate",
+                 "vlog_hybrid_h", "vlog_hybrid_h06", "vlog_hybrid_h15",
+                 "vlog_hybrid_s", "vlog_cue")
 
 
 # ================================================================ 运行/评测

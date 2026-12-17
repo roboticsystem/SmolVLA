@@ -1241,6 +1241,231 @@ experiments:
       只在 occl 更好但 crowd 变差 → 保留 full 为主方案，hybrid 作为遮挡模式的可选分支。
     note: 实现只需在 `make_target_tracker` 增加一个「KfMemTracker + 外观选择」组合分支，不动判据。
 
+  - id: E28-vlog-gated-mem
+    name: 遮挡门控组合臂（因果可观测信号：连续丢检时长）
+    status: done
+    registered: 2026-12-17
+    finished: 2026-12-17
+    protocol: v2（同 E25/E27：人物不穿模 + 脱困 + 干扰者不压走位路线）
+    outcome:
+      FrontTCR:
+        crowd: {vlog_full: 0.338, vlog_hybrid: 0.162, vlog_gated: 0.341,
+                vlog_gated_02: 0.333, vlog_gated_08: 0.338}
+        occl: {vlog_full: 0.072, vlog_hybrid: 0.217, vlog_gated: 0.071,
+               vlog_gated_02: 0.070, vlog_gated_08: 0.067}
+      paired_primary: >
+        crowd gated vs full +0.003 [−0.004,+0.010] b/c 2/1 p_holm 1；gated vs hybrid +0.179
+        p_holm 2.8e-13；occl gated vs full −0.0003 [−0.011,+0.011] b/c 3/0 p_holm 0.25；
+        gated vs hybrid −0.145 p_holm 3.1e-12；敏感性臂 τ=0.2/0.8 对 full 全部不显著
+        （crowd p_holm 1、occl 0.75）。
+      decomp: >
+        gated 与 full 两因子几乎相同（crowd P(找对) 0.965 vs 0.970、E[FrontTCR|找对]
+        0.347 vs 0.344；occl 0.685/0.083 vs 0.710/0.080）→ 门控行为上等价于 full，
+        未切到遮挡态。
+      pilot_diagnosis: >
+        不相交种子 pilot（seed 7000+, n=20/格）：gated 在 crowd 20/20 回合与 full 逐位相同、
+        occl 0.088 vs full 0.077。门控窗口落空：策略仅在 seen 或 lost_for<1.0 s 读 sel xy，
+        ≥1.0 s 走 relocate_mem 冻结目标（决策时刻仍用 full 状态）。探索臂（不计入确认证据）：
+        vlog_kfpos（仅位置通道，seed 11000+, n=20）crowd 0.311/full 0.349、occl 0.052/full 0.061；
+        vlog_vgate（25 帧滑窗可见率，seed 13000+, n=40）crowd 0.295/full 0.392、
+        occl 0.067/full 0.080（遮挡态占 91–94% 仍无增益）。轨迹日志：crowd seed7057
+        hybrid k=7 朝向误差异常 −174°；occl seed7038 full 丢失后朝向误差 +50~60°；
+        结局双峰（FrontTCR 0.03 vs 0.6）在首 10 帧决定 → 标量门控判得太晚。
+      conclusion: >
+        触发预注册决策规则第三条（occl 不优于 full）→ 否证该实现，保留 vlog_full 为主线；
+        三种因果代理均未通过。P5 在这些实现下未获支持（逻辑上未否证「若存在充分可观测信号」
+        的前件）；结论：切换信号本身也必须是可判别量，根治需把「单帧速度方向 → 机位点」
+        依赖改为迟滞/多假设；详见 E22–E24 §8.8。
+    motivation: >
+      E27 暴露：hybrid 无条件用卡尔曼状态在 occl 显著更好（+14.5 百分点）但在 crowd
+      显著更差（−17.6 百分点），机制是卡尔曼速度噪声干扰朝向估计、拐弯/停步后匀速外推漂移。
+      由 E15 §8.5 的可证伪预言 P5：若退化状态可由因果可观测信号判别，则只在观测到退化时
+      切换估计器，应同时不劣于两场景各自的最优臂。本实验用**因果可观测**的连续丢检时长
+      lost_for 作为遮挡代理（不读场景标签、不读真值）。
+    hypothesis: >
+      新臂 vlog_gated：选人/关联/迟滞与 vlog_full 完全相同；KF 仅在内部并行维护、不参与选人；
+      对外输出状态在 lost_for < τ 时用 full 的指数平滑位置 + 回归速度（保持朝向稳定），
+      在 lost_for ≥ τ 时用与 kf_mem 同参的卡尔曼预测状态（遮挡期外推）。预注册主门限
+      τ = 0.4 s（4 帧 @10 Hz），另报 τ = 0.2 s / 0.8 s 的敏感性（同一回合集）。
+      预期：occl 上显著优于 full 且保住 E27 增益的至少 60%，crowd 上不显著劣于 full。
+    variables:
+      arm: [vlog_full, vlog_hybrid, vlog_gated]
+      scenario: [vlog_crowd, vlog_occl]
+      fixed: {episodes: 200, seed_base: 5000, stride: 19, max_steps: 600,
+              camera_augment: 0.25, want_dist: 3.25, gate_lost_s: 0.4}
+    sensitivity_arms: [vlog_gated_02, vlog_gated_08]
+    endpoints:
+      primary: [FrontTCR]
+      secondary: [wrong_sel_rate, switches, init_sel_correct, vis_rate,
+                  in_band_rate, n_collide]
+    analysis: >
+      同回合配对精确 McNemar + Holm（每场景 m=2：gated vs full、gated vs hybrid），
+      并用 walk_find_decomp 复核 P(找对)/E[FrontTCR|找对]。pilot 只做实现自检，
+      使用与确认实验互不相交的种子（seed_base=7000, n=20），不进入统计。
+    decision: >
+      ① occl 上 gated 显著优于 full（p_holm < 0.05 且 Δ ≥ 0.087 = hybrid 增益的 60%），
+      且 crowd 上对 full 不劣（|Δ| ≤ 0.03 或 p_holm ≥ 0.05）→ P5 成立，门控作为遮挡自适应
+      分支收入主方法；② occl 显著优于 full 但 crowd 仍显著差于 full → 该实现部分成立，
+      结论定为「仅丢检门控不足，需把运动模型一致性/新息纳入切换信号」，保留 full 主线；
+      ③ occl 不优于 full 或两场景均退化 → 否证该实现，保留 full 主线并如实归档。
+    artifacts: [export/vlog_e28.json, export/vlog_e28.md, export/vlog_gated_pairs.md,
+                export/vlog_gated_sens_pairs.md, export/walk_find_decomp_e28.json,
+                export/walk_find_decomp_e28.md, export/pilot_e28.json,
+                export/pilot_e29_explore.json, export/pilot_e29_vgate.json]
+    note: >
+      实现 GatedMemTracker（sim/vlog_perception.py）+ vlog_gated 注册（sim/vlog.py），
+      不动判据与场景；`vlog_gated_02/08` 仅为预注册敏感性臂。
+
+  - id: E29-vlog-hybrid-hysteresis
+    name: 组合臂 + 朝向方向确认迟滞（解耦「单帧速度方向 → 机位点」）
+    status: done
+    registered: 2026-12-17
+    finished: 2026-12-17
+    protocol: v2（同 E25/E27/E28：人物不穿模 + 脱困 + 干扰者不压走位路线）
+    outcome:
+      FrontTCR:
+        crowd: {vlog_full: 0.338, vlog_hybrid: 0.162, vlog_hybrid_h: 0.184,
+                vlog_hybrid_h06: 0.186, vlog_hybrid_h15: 0.185}
+        occl: {vlog_full: 0.072, vlog_hybrid: 0.217, vlog_hybrid_h: 0.150,
+               vlog_hybrid_h06: 0.173, vlog_hybrid_h15: 0.163}
+      paired_primary: >
+        crowd hybrid_h vs full −0.154 [−0.179,−0.128] b/c 1/56 p_holm 1.6e-15；
+        vs hybrid +0.022 p_holm 1；occl vs full +0.078 [+0.045,+0.111] b/c 26/2
+        p_holm 6.1e-6；vs hybrid −0.067 p_holm 6.1e-6。敏感性 K=6/15 方向不变
+        （crowd −0.152/−0.153；occl +0.101/+0.091）。
+      decomp: >
+        crowd：hybrid_h P(找对)=1.000、E[FrontTCR|找对]=0.184（full 0.970/0.344、
+        hybrid 0.960/0.163）→ 选人满分，损失全在走对；occl：0.210/0.450
+        （full 0.710/0.080、hybrid 0.345/0.497）→ 认对率与跟随略降。
+      decision: >
+        触发决策规则②（只满足 occl 一侧：+0.078 显著优于 full 但 Δ<0.087，且 crowd
+        仍显著差于 full −0.154）→ 部分成立，记录边界，保留 vlog_full 为主线，
+        vlog_hybrid_h 及敏感性不并入主方法。结论：方向确认迟滞不能解耦该分岔；
+        只要机位点依赖卡尔曼速度方向，crowd/occl 权衡无法靠单参数迟滞消除。
+      note: >
+        探索臂（不计入确认证据）：vlog_kfpos（seed 11000+，n=20）crowd 0.311/occl 0.052；
+        vlog_hybrid_s（速度向量平滑 0.8，seed 17000+，n=20）crowd 0.130/occl 0.229。
+    motivation: >
+      E28 的机制诊断：成败是双峰的（FrontTCR 0.03 与 0.6），分岔点在开局约 10 帧——
+      「单帧速度方向估计 → 人前机位点 p_front」这条依赖会把一次朝向噪声翻转放大成整回合崩溃
+      （crowd seed7057 hybrid k=7 朝向误差 −174°；occl 下 full 在丢失后回归速度滞后 +50~60°）。
+      同时 E27/E28 显示 occl 的增益来自卡尔曼速度通道（vlog_kfpos 只换位置通道则无增益）。
+      因此本实验检验：给速度朝向通道加「方向确认迟滞」后，能否用 hybrid 同时拿到
+      occl 的卡尔曼速度增益并避免 crowd 的瞬时翻转崩溃。
+    hypothesis: >
+      新臂 vlog_hybrid_h = vlog_hybrid + 朝向速度通道方向确认迟滞：候选方向与当前稳定朝向
+      夹角 ≤60° 时立即接受；>60° 时须连续 K=10 帧（1.0 s）候选方向自洽（±45°）才接受翻转，
+      否则保持稳定朝向。其余（选人/关联/候选打分/状态输出）与 vlog_hybrid 完全相同。
+      预期：occl 上相对 full 显著提升（p_holm<0.05 且 Δ≥0.087），crowd 上不劣于 full
+      （|Δ|≤0.03 或 p_holm≥0.05），即同时接近两场景各自最优臂。
+    variables:
+      arm: [vlog_full, vlog_hybrid, vlog_hybrid_h]
+      scenario: [vlog_crowd, vlog_occl]
+      fixed: {episodes: 200, seed_base: 5000, stride: 19, max_steps: 600,
+              camera_augment: 0.25, want_dist: 3.25, head_flip_k: 10,
+              flip_angle_deg: 60, cand_coh_deg: 45}
+    sensitivity_arms: [vlog_hybrid_h06, vlog_hybrid_h15]
+    endpoints:
+      primary: [FrontTCR]
+      secondary: [wrong_sel_rate, switches, vis_rate, in_band_rate, n_collide,
+                  "P(找对)", "E[FrontTCR|找对]"]
+    analysis: >
+      同回合配对精确 McNemar + Holm（每场景 m=2：hybrid_h vs full、hybrid_h vs hybrid），
+      并用 walk_find_decomp 复核两因子；pilot（seed_base=15000, n=20/格）仅做实现自检与
+      被抑制翻转计数，不进确认统计。
+    decision: >
+      ① occl 上 hybrid_h 显著优于 full（Δ≥0.087, p_holm<0.05）且 crowd 不劣于 full
+      （|Δ|≤0.03 或 p_holm≥0.05）→ 成立，作为选人-记忆定稿候选（保留 full 作无迟滞基线）；
+      ② 只满足一侧 → 部分成立，记录边界、保留 full 主线；
+      ③ 两场景均无增益或退化 → 否定该实现，保留 full 主线。
+    artifacts: [export/vlog_e29.json, export/vlog_e29.md, export/vlog_hh_pairs.md,
+                export/vlog_hh_sens_pairs.md, export/walk_find_decomp_e29.json,
+                export/walk_find_decomp_e29.md, export/pilot_e29.json,
+                export/pilot_e30_smooth.json]
+    note: >
+      只在 VlogPolicy._perceived_sel 的速度朝向分支加确认状态机（head_flip_k 默认 0 →
+      既有臂逐位不变），不动跟踪器、判据与场景。
+
+  - id: E30-vlog-cue-anchor
+    name: 观测驱动的人前机位锚点（不依赖速度方向）
+    status: done
+    registered: 2026-12-17
+    finished: 2026-12-17
+    protocol: v2（同 E25/E27/E28/E29：人物不穿模 + 脱困 + 干扰者不压走位路线）
+    outcome:
+      FrontTCR:
+        crowd: {vlog_full: 0.338, vlog_hybrid: 0.162, vlog_cue: 0.365}
+        occl: {vlog_full: 0.072, vlog_hybrid: 0.217, vlog_cue: 0.052}
+      paired_primary: >
+        crowd cue vs full +0.027 [−0.004,+0.058] b/c 30/47 p_holm 0.068（不显著）；
+        vs hybrid +0.203 p_holm 3.7e-8；occl cue vs full −0.019 [−0.038,−0.003]
+        b/c 0/2 p_holm 0.5；vs hybrid −0.164 p_holm 2.2e-16。
+      decomp: >
+        crowd：cue P(找对)=0.995、E[FrontTCR|找对]=0.366（full 0.970/0.344、
+        hybrid 0.960/0.163）→ 两因子略优于 full 但均值增益未达显著；
+        occl：cue 0.280/0.096（full 0.710/0.080、hybrid 0.345/0.497）→
+        P(找对) 从 0.710 塌到 0.280（wrong_sel 0.384 vs full 0.139、碰撞 52.5 vs 8.4），
+        occl 退化集中在「找错」因子，且未拿到 hybrid 的「认对后跟随」增益。
+      pilot_diagnosis: >
+        不相交种子 pilot（seed 19000+, n=20/格，export/pilot_e30_cue.json）：
+        crowd cue 0.411 vs full 0.351（hybrid 0.200）；occl cue 0.051 vs full 0.035
+        （hybrid 0.325）；观测类别分布核对 front/side±1/back 均常态出现，锚点误差
+        中位数 3–37°，更新/跳变计数正常（实现自检通过，未据 pilot 调参）。
+      decision: >
+        触发决策规则③（occl 相对 full 退化 −0.019、bootstrap CI 上界 < 0；crowd +0.027
+        p_holm 0.068 不显著；两场景均无显著增益）→ 否定「观测驱动锚点可替代速度方向」
+        该实现，保留 vlog_full 为主线；vlog_cue 不入主方法。
+      conclusion: >
+        不依赖速度方向的观测类别锚点在 crowd 可维持（P(找对) 0.995、均值 +0.027 不显著），
+        但 occl 未复现 hybrid 增益反而认对率塌陷：遮挡期保持锚点 + 低频类别更新（K=3、±35°
+        才跳）不足以在目标转向/被遮挡时维持机位与可见性；速度方向通道在遮挡下的预测作用
+        不能被「类别锚点」替代。详见 E22–E24 §8.10。
+    motivation: >
+      E28/E29 的分岔诊断：成败双峰源于「单帧速度方向 → 人前机位点 p_front」这条依赖，
+      朝向方向确认迟滞（E29）只部分缓解 occl 一侧、crowd 仍显著退化（−0.154）。
+      既然速度方向通道在 crowd 有害、在 occl 有益（E27/E28/E29 一致），
+      本实验检验另一条路径：**完全不用速度方向**，改用可观测的正面/侧面/背面类别
+      （检测器头部肤色/发色占比与左右不对称度）驱动世界系机位锚点角 φ 的状态机。
+    hypothesis: >
+      新臂 vlog_cue：选人/跟踪/关联/迟滞与 vlog_full 完全相同（selection_mode=full、
+      use_view=True），仅把 p_front 的方向从 sel["heading"]（速度回归朝向）换成锚点角 φ：
+      （a）初始 φ = a_robot（目标→机器人方向；任务约定目标初始面向机器人，与既有臂首帧回退一致）；
+      （b）每帧目标可见时由观测类别给出候选角 φ_obs：front → a_robot；
+      back → a_robot + π；side 且 |side_sign|>0.5 → a_robot − side_sign·π/2
+      （side_sign 与相对朝向的映射由一次性几何标定固定：δ=−90° 时 detector 给 side_sign=+1、
+      δ=+90° 时给 −1，δ∈[−60°,+60°] 为 front 或 side/sign0，δ≈180° 为 back）；
+      side 且 |side_sign|≤0.5 判为方向模糊，保持锚点不更新；
+      （c）与锚点夹角 ≤ 35° 的候选按增益 0.15 平滑更新 φ；
+      > 35° 的候选须连续 K=3 帧自洽（±35°）才接受（直接置 φ=φ_obs），否则保持；
+      （d）目标不可见或候选模糊时保持锚点；不读 vel/回归朝向。
+      预期：occl 上相对 full 显著提升（p_holm<0.05 且 Δ≥0.087），crowd 上不劣于 full
+      （|Δ|≤0.03 或 p_holm≥0.05），即去掉速度方向依赖后同时接近两场景各自最优臂。
+    variables:
+      arm: [vlog_full, vlog_hybrid, vlog_cue]
+      scenario: [vlog_crowd, vlog_occl]
+      fixed: {episodes: 200, seed_base: 5000, stride: 19, max_steps: 600,
+              camera_augment: 0.25, want_dist: 3.25, front_anchor: cue,
+              cue_k: 3, cue_tol_deg: 35, cue_gain: 0.15}
+    endpoints:
+      primary: [FrontTCR]
+      secondary: [wrong_sel_rate, switches, vis_rate, in_band_rate, n_collide,
+                  "P(找对)", "E[FrontTCR|找对]"]
+    analysis: >
+      同回合配对精确 McNemar + Holm（每场景 m=2：cue vs full、cue vs hybrid），
+      并用 walk_find_decomp 复核两因子；pilot（seed_base=19000, n=20/格）仅做实现自检
+      与观测类别分布核对，不进确认统计（种子与确认集 5000+19·ep 及既有 pilot 均不相交）。
+    decision: >
+      ① occl 上 cue 显著优于 full（p_holm<0.05 且 Δ≥0.087 = hybrid 增益的 60%）
+      且 crowd 上对 full 不劣（|Δ|≤0.03 或 p_holm≥0.05）→ 成立，作为选人-机位定稿候选
+      （保留 full 作速度方向基线）；② 只满足一侧 → 部分成立，记录边界、保留 full 主线；
+      ③ 两场景均无增益或退化 → 否定该实现，保留 full 主线并如实归档。
+    artifacts: [export/vlog_e30.json, export/vlog_e30.md, export/vlog_cue_pairs.md,
+                export/walk_find_decomp_e30.json, export/walk_find_decomp_e30.md,
+                export/pilot_e30_cue.json, export/pilot_e30_cue.md]
+    note: >
+      只在 VlogPolicy 加 front_anchor="velocity"（默认，既有臂逐位不变）/ "cue" 开关与
+      _front_mode 的锚点状态机（以及 sel 中附带 side_sign），不动跟踪器、判据与场景。
+
   - id: E25b-nav-arms
     name: 导航基准的相关方法同口径对比（规划 / 视觉伺服 / 规则）
     status: done

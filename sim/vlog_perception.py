@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -800,6 +801,151 @@ class HybridMemTracker(VlogTargetTracker):
         return out
 
 
+class GatedMemTracker(VlogTargetTracker):
+    """**E28 遮挡门控组合臂**：只在「连续丢检达到门限」时输出卡尔曼状态。
+
+    由 E27 的机制诊断派生：`HybridMemTracker` 无条件把卡尔曼状态交给策略——
+    遮挡（occl）下更跟手，但人群（crowd）下卡尔曼速度噪声干扰朝向估计、
+    拐弯/停步后匀速外推漂移，FrontTCR 从 0.338 掉到 0.162。
+    本臂只改一件事：切换信号只用**因果可观测**的连续丢检时长
+    `lost_for = 当前时刻 − 目标最后被检出时刻`（不读场景标签/真值）：
+
+      · `lost_for < τ`（目标可见或刚丢失）→ 输出与 `vlog_full` 完全一致的状态
+        （世界坐标指数平滑位置 + 2.4 s 回归速度，朝向估计稳定）；
+      · `lost_for ≥ τ`（判定为遮挡态）→ 输出与 `kf_mem` 同参的卡尔曼预测状态。
+
+    关联、选人、迟滞与 `vlog_full` 完全相同；KF 仅在内部并行维护，不参与选人。
+    τ 预登记主门限 0.4 s（E28，`exp_plan.yaml`）。
+    """
+
+    def __init__(self, gate_lost_s=0.40, **kw):
+        kw.setdefault("use_memory", True)
+        kw.setdefault("use_motion", True)
+        super().__init__(**kw)
+        self.gate_lost_s = float(gate_lost_s)
+
+    def _predict_track(self, tr):
+        super()._predict_track(tr)        # full：常速度外推（保持选人路径不变）
+        if tr.kf is not None:
+            tr.kf.predict()               # 并行卡尔曼：预测步
+
+    def _absorb_detection(self, tr, d):
+        super()._absorb_detection(tr, d)  # full：世界坐标指数平滑（供选人）
+        if tr.kf is None:                 # 并行卡尔曼：观测更新步
+            tr.kf = _KalmanXY(d.ctrl_xy, self.dt)
+        else:
+            tr.kf.update(d.ctrl_xy)
+
+    def selected(self):
+        out = super().selected()
+        if out is None:
+            return out
+        tr = self.tracks.get(self.target_id) if self.target_id is not None else None
+        if (tr is not None and tr.kf is not None
+                and float(out["lost_for"]) >= self.gate_lost_s):
+            out["xy"] = tr.kf.x[:2].copy()
+            out["vel"] = tr.kf.x[2:4].copy()
+        return out
+
+
+class KfPosTracker(VlogTargetTracker):
+    """**探索臂（E29 候选）**：只替换位置通道，速度通道仍用 full 的回归速度。
+
+    由 E28 pilot 的机制诊断派生：`HybridMemTracker` 在人群下的退化来自
+    `out["vel"] = kf.x[2:4]`——卡尔曼速度噪声在目标慢速/停步时越过 0.05 m/s
+    门限并把朝向估反（seed 7057 的 k=7 处 heading 误差 −174° → 误判人前位置）；
+    而遮挡下的增益可能来自卡尔曼位置在丢检间隔后的外推。
+    本臂把两个通道解耦：`xy` 用与 `kf_mem` 同参的卡尔曼状态，`vel` 保持
+    `vlog_full` 的 2.4 s 回归速度（含 0.055 m/s 死区），从而不改朝向通道。
+    """
+
+    def __init__(self, **kw):
+        kw.setdefault("use_memory", True)
+        kw.setdefault("use_motion", True)
+        super().__init__(**kw)
+
+    def _predict_track(self, tr):
+        super()._predict_track(tr)
+        if tr.kf is not None:
+            tr.kf.predict()
+
+    def _absorb_detection(self, tr, d):
+        super()._absorb_detection(tr, d)
+        if tr.kf is None:
+            tr.kf = _KalmanXY(d.ctrl_xy, self.dt)
+        else:
+            tr.kf.update(d.ctrl_xy)
+
+    def selected(self):
+        out = super().selected()
+        if out is None:
+            return out
+        tr = self.tracks.get(self.target_id) if self.target_id is not None else None
+        if tr is not None and tr.kf is not None:
+            out["xy"] = tr.kf.x[:2].copy()
+        return out
+
+
+class VisGatedTracker(VlogTargetTracker):
+    """**探索臂（E29 候选）**：滑窗可见率门控「遮挡态」，遮挡态才切卡尔曼状态。
+
+    机制依据（E28 pilot 轨迹诊断）：
+      · occl 下卡尔曼速度让朝向估计在遮挡间隔后仍保持正确（full 的 2.4 s 回归
+        速度在频繁丢检时被 0.055 m/s 死区归零/滞后）→ 遮挡场景需要卡尔曼状态；
+      · crowd 下目标可见率高、运动平稳，卡尔曼速度噪声会在慢速时把朝向估反
+        （seed 7057 k=7：heading 误差异常 −174°）→ 跟踪稳定时应用 full 回归速度。
+    门控信号只用**因果可观测**的历史检出率（不读场景标签/真值）：
+      ρ_t = 最近 W 帧中选中目标被检出的帧比例（W=25，2.5 s）。
+      状态机带迟滞：ρ < lo（0.35）进入遮挡态；ρ > hi（0.55）退出。
+      遮挡态 → 输出与 `kf_mem` 同参的卡尔曼 xy/vel；否则 → 与 `vlog_full` 完全一致。
+    选人/关联/迟滞始终走 `vlog_full` 路径，KF 仅内部并行维护。
+    """
+
+    def __init__(self, win=25, lo=0.35, hi=0.55, **kw):
+        kw.setdefault("use_memory", True)
+        kw.setdefault("use_motion", True)
+        super().__init__(**kw)
+        self.vis_win = int(win)
+        self.vis_lo = float(lo)
+        self.vis_hi = float(hi)
+        self._vis_hist = deque(maxlen=self.vis_win)
+        self._occl_mode = False
+
+    def reset(self, instruction: str = ""):
+        super().reset(instruction)
+        self._vis_hist.clear()
+        self._occl_mode = False
+
+    def _predict_track(self, tr):
+        super()._predict_track(tr)
+        if tr.kf is not None:
+            tr.kf.predict()
+
+    def _absorb_detection(self, tr, d):
+        super()._absorb_detection(tr, d)
+        if tr.kf is None:
+            tr.kf = _KalmanXY(d.ctrl_xy, self.dt)
+        else:
+            tr.kf.update(d.ctrl_xy)
+
+    def update(self, dets, pose_xy, pose_theta, dt=None):
+        out = super().update(dets, pose_xy, pose_theta, dt)
+        seen = bool(out is not None and out.get("seen", False))
+        self._vis_hist.append(1.0 if seen else 0.0)
+        if len(self._vis_hist) >= 5:
+            rho = sum(self._vis_hist) / len(self._vis_hist)
+            if (not self._occl_mode) and rho < self.vis_lo:
+                self._occl_mode = True
+            elif self._occl_mode and rho > self.vis_hi:
+                self._occl_mode = False
+        if out is not None and self._occl_mode:
+            tr = self.tracks.get(self.target_id) if self.target_id is not None else None
+            if tr is not None and tr.kf is not None:
+                out["xy"] = tr.kf.x[:2].copy()
+                out["vel"] = tr.kf.x[2:4].copy()
+        return out
+
+
 class BevMemTracker(VlogTargetTracker):
     """**BEV 证据图记忆**对比臂：记忆用方向证据分布，选人时按证据峰方向偏置。
 
@@ -1007,6 +1153,12 @@ def make_target_tracker(mode="full", **kw):
         return KfMemTracker(**kw)
     if mode == "hybrid":
         return HybridMemTracker(**kw)
+    if mode == "gated":
+        return GatedMemTracker(**kw)
+    if mode == "kf_pos":
+        return KfPosTracker(**kw)
+    if mode == "vgate":
+        return VisGatedTracker(**kw)
     if mode == "bev_mem":
         return BevMemTracker(**kw)
     return VlogTargetTracker(selection_mode=mode, **kw)
