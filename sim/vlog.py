@@ -36,7 +36,7 @@ from .sensors import (CAMERA_HEIGHT, CAMERA_HFOV_DEG, LIDAR_MAX_RANGE,
 from .vlog_perception import (COLOR_CN, PALETTE, VlogDetection,
                               VlogTargetTracker, detect_persons,
                               dets_to_world, generate_instruction,
-                              parse_instruction)
+                              make_target_tracker, parse_instruction)
 from .vlog_view import (camera_axes, intrinsics, pixel_to_dir,
                         project_dir, solve_view_for_target, view_errors,
                         virtual_view)
@@ -485,6 +485,41 @@ class VlogEnv(FollowEnv):
         tgt = _nearest_free(sc, spawn + d0 * u, margin=0.30)
         return spawn, th, tgt
 
+    def _clear_of_target_path(self, q, tgt_xy, min_gap=0.95):
+        """把干扰者从被跟随者的走位路径旁推开，避免它把目标卡在路线上。
+
+        取目标航点折线上离 `q` 最近的点；若间距 < `min_gap`，沿「最近点 → q」
+        方向推到 `min_gap`（方向退化时用目标起始朝向的侧向）。同时保证推出去
+        的点仍在自由空间里。
+        """
+        q = np.asarray(q, dtype=float)
+        wps = [np.asarray(w, dtype=float) for w in
+               (getattr(self.target, "_wps", None) or [])]
+        if len(wps) < 2:
+            wps = [np.asarray(tgt_xy, dtype=float)]
+        best_p, best_d = wps[0], float(np.linalg.norm(q - wps[0]))
+        for i in range(max(0, len(wps) - 1)):
+            a, b = wps[i], wps[min(i + 1, len(wps) - 1)]
+            ab = b - a
+            l2 = float(ab @ ab)
+            t = 0.0 if l2 < 1e-12 else float(np.clip((q - a) @ ab / l2, 0.0, 1.0))
+            p = a + t * ab
+            dd = float(np.linalg.norm(q - p))
+            if dd < best_d:
+                best_d, best_p = dd, p
+        if best_d >= float(min_gap):
+            return q
+        vec = q - best_p
+        n = float(np.linalg.norm(vec))
+        if n < 1e-6:
+            th = float(getattr(self.target, "heading", 0.0))
+            vec = np.array([-np.sin(th), np.cos(th)], dtype=float)
+            n = 1.0
+        out = best_p + vec / n * float(min_gap)
+        if self.scene.is_free(out, margin=0.32):
+            return out
+        return _nearest_free(self.scene, out, margin=0.32)
+
     def _make_distractors(self, robot, theta, tgt_xy, target_app, rng):
         sc = self.scene
         peds = []
@@ -508,6 +543,9 @@ class VlogEnv(FollowEnv):
             if placed is None:
                 placed = _nearest_free(sc, robot + 2.5 * u + (1.0 * side) * v,
                                        margin=0.32)
+            # 关键：干扰者不能压在被跟随者的走位路线上（否则人物避让会把目标卡死，
+            # 目标走不动 → 可见率坍塌，测的就不是「选人」而是「能不能站起来」）
+            placed = self._clear_of_target_path(placed, tgt_xy, min_gap=0.95)
             # 外观：尽量与目标共享一个属性以构成混淆
             avail = [c for c in VLOG_PALETTE
                      if c not in (target_app["upper"], target_app["lower"])]
@@ -1345,8 +1383,40 @@ class VlogEnv(FollowEnv):
             p.xy = cand
             p.vel = (cand - old) / max(dt, 1e-6)
             return
+        # 侧向让行也不通（间距只差一点点、单步位移小于需要让开的量）
+        # → 在 16 个方向里挑「离最近的人/车最远」的一步，沿离开方向滑出去。
+        # 这样既不穿模（间距单调变大），也不会永久卡死（站在原地等）。
+        base_clear = self._min_clearance(p, old)
+        best, best_clear = None, base_clear
+        step = float(np.linalg.norm(d))
+        for ang in np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False):
+            c, s = float(np.cos(ang)), float(np.sin(ang))
+            cand = old + np.array([c * step, s * step]) if step > 1e-9 else old
+            if not self.scene.is_free(cand, margin=r * 0.75):
+                continue
+            clear = self._min_clearance(p, cand)
+            if clear > best_clear + 1e-9:
+                best_clear, best = clear, cand
+        if best is not None:
+            p.xy = best
+            p.vel = (best - old) / max(dt, 1e-6)
+            return
         p.xy = old
         p.vel = np.zeros(2, dtype=np.float64)
+
+    def _min_clearance(self, p, xy):
+        """`xy` 到「其他人（含机器人）」的最小间距，用于脱困时挑方向。"""
+        best = 1e9
+        r = float(getattr(p, "radius", PERSON_R))
+        for q in self._people():
+            if q is p:
+                continue
+            rq = float(getattr(q, "radius", PERSON_R))
+            best = min(best, float(np.linalg.norm(np.asarray(xy, float) - q.xy))
+                       - (r + rq + 0.04))
+        best = min(best, float(np.linalg.norm(np.asarray(xy, float) - self.pose[:2]))
+                   - (r + ROBOT_RADIUS + 0.05))
+        return best
 
     def _step_ped(self, p, dt):
         """干扰行人：交叉/人群缓慢穿行；不撞进障碍（碰墙则反向）。"""
@@ -1539,11 +1609,11 @@ class VlogPolicy:
         self._nav_rot_t = 0.0
         self.stats = {"switches": 0, "wrong_sel_steps": 0, "sel_steps": 0}
         if not self.oracle:
-            self.tracker = VlogTargetTracker(
+            self.tracker = make_target_tracker(
+                mode=self.selection_mode,
                 instruction=self.instruction or "", dt=self.dt,
                 use_appearance=self.use_reid, use_memory=self.use_memory,
-                use_motion=self.use_motion, use_hysteresis=self.use_hysteresis,
-                selection_mode=self.selection_mode)
+                use_motion=self.use_motion, use_hysteresis=self.use_hysteresis)
 
     @staticmethod
     def _obs_pose(obs):
@@ -2006,13 +2076,37 @@ def make_vlog_policy(name):
         return VlogPolicy(use_front=True, use_view=True, use_reid=True,
                           selection_mode="nearest", use_memory=False,
                           use_motion=False, use_hysteresis=False)
+    if name == "vlog_sort":
+        # 对比臂：SORT 式（卡尔曼 + IoU 匈牙利关联），选人只做一次性外观绑定
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="sort", use_memory=True,
+                          use_motion=True, use_hysteresis=True)
+    if name == "vlog_bytetrack":
+        # 对比臂：ByteTrack 式（两阶段关联：先高置信、再低置信）
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="bytetrack", use_memory=True,
+                          use_motion=True, use_hysteresis=True)
+    if name == "vlog_kf_mem":
+        # 对比臂：记忆槽换成匀速卡尔曼（其余与 vlog_full 完全相同）
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="kf_mem")
+    if name == "vlog_bev_mem":
+        # 对比臂：记忆换成 12×4 方向证据图（分布而非单点）
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="bev_mem")
+    if name == "vlog_hybrid":
+        # E27 组合臂：选人沿用 full，状态输出用卡尔曼（见 HybridMemTracker）
+        return VlogPolicy(use_front=True, use_view=True, use_reid=True,
+                          selection_mode="hybrid")
     if name == "vlog_oracle":
         return VlogPolicyOracle()
     raise KeyError(f"unknown vlog policy: {name}")
 
 
 VLOG_POLICIES = ("vlog_rear", "vlog_front", "vlog_front_view", "vlog_full",
-                 "vlog_color_only", "vlog_nearest", "vlog_oracle")
+                 "vlog_color_only", "vlog_nearest", "vlog_oracle",
+                 "vlog_sort", "vlog_bytetrack", "vlog_kf_mem", "vlog_bev_mem",
+                 "vlog_hybrid")
 
 
 # ================================================================ 运行/评测

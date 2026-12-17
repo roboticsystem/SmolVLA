@@ -383,6 +383,8 @@ class _Track:
     prev_det_xy: np.ndarray = None
     prev_det_t: float = -1e9
     hist: list = field(default_factory=list)
+    bbox: tuple = None          # 上一帧图像包围盒（SORT/ByteTrack 式关联用）
+    kf: object = None           # 卡尔曼滤波器（kf_mem / sort / bytetrack 臂用）
 
 
 class VlogTargetTracker:
@@ -431,6 +433,63 @@ class VlogTargetTracker:
         self.last_sel = None
 
     # ------------------------------------------------------------ 更新
+    def _predict_track(self, tr):
+        """一帧预测（默认：常速度外推；`kf_mem` 臂会换成卡尔曼预测）。"""
+        tr.misses += 1
+        if self.use_motion:
+            tr.xy = tr.xy + tr.vel * self.dt
+
+    def _absorb_detection(self, tr, d):
+        """把一帧检测并入轨迹状态（默认：世界坐标指数平滑记忆槽）。
+
+        `kf_mem` 臂覆盖为「卡尔曼更新」，`bev_mem` 臂在平滑之外再累积证据图。
+        """
+        if self.use_memory:
+            tr.xy = 0.88 * tr.xy + 0.12 * d.ctrl_xy
+        else:
+            tr.xy = d.ctrl_xy.copy()
+            tr.vel = np.zeros(2)
+
+    def _selection_bonus(self, tr, pose_xy):
+        """选人打分附加项（默认 0；`bev_mem` 臂用证据图方向做偏置）。"""
+        return 0.0
+
+    def _ok(self, tr):
+        """候选准入：默认要求上/下装与指令同时匹配（`nearest`/`color_only` 例外）。"""
+        if self.selection_mode == "nearest":
+            return True
+        if self.selection_mode == "color_only" or not self.use_appearance:
+            return True
+        if not self.want:
+            return True
+        return (tr.upper == self.want.get("upper") and
+                tr.lower == self.want.get("lower"))
+
+    def _candidates(self, pose_xy):
+        """候选打分（默认：外观匹配 3.0 + 距离 0.25 + 记忆连续性 0.5）。"""
+        p0 = np.asarray(pose_xy, float)
+        candidates = []
+        for tid, tr in self.tracks.items():
+            if not self._ok(tr):
+                continue
+            if tr.det is None:          # 只从「当前可见」的检测里选
+                continue
+            score = 0.0
+            if self.use_appearance and self.want:
+                score += 3.0 * _app_match(tr.det, self.want)
+            if self.selection_mode == "nearest":
+                score = -float(np.linalg.norm(tr.xy - p0))
+            else:
+                score -= 0.25 * float(np.linalg.norm(tr.xy - p0))
+            score += self._selection_bonus(tr, pose_xy)
+            if self.target_id in self.tracks:
+                old = self.tracks[self.target_id]
+                if self.use_memory:
+                    score -= 0.5 * float(np.linalg.norm(tr.xy - old.xy))
+            candidates.append((score, tid))
+        candidates.sort(reverse=True)
+        return candidates
+
     def update(self, dets, pose_xy, pose_theta, dt=None):
         self.t += float(self.dt if dt is None else dt)
         dets = list(dets)
@@ -444,9 +503,7 @@ class VlogTargetTracker:
         # 2) 跟踪预测
         alive = {}
         for tid, tr in self.tracks.items():
-            tr.misses += 1
-            if self.use_motion:
-                tr.xy = tr.xy + tr.vel * self.dt
+            self._predict_track(tr)
             alive[tid] = tr
 
         # 3) 贪心关联：代价 = 距离(有记忆时) - 外观匹配奖励
@@ -488,11 +545,7 @@ class VlogTargetTracker:
                             if float(np.linalg.norm(slope)) < 0.055:
                                 slope = np.zeros(2)
                             tr.vel = 0.75 * tr.vel + 0.25 * slope
-            if self.use_memory:
-                tr.xy = 0.88 * tr.xy + 0.12 * d.ctrl_xy
-            else:
-                tr.xy = d.ctrl_xy.copy()
-                tr.vel = np.zeros(2)
+            self._absorb_detection(tr, d)
             if self.use_appearance:
                 tr.upper, tr.lower = d.upper, d.lower
             tr.front = d.front
@@ -540,42 +593,7 @@ class VlogTargetTracker:
                 self.last_seen_t = self.t
             return self.selected()
 
-        def _ok(tid, tr):
-            if self.selection_mode == "nearest":
-                return True
-            if self.selection_mode == "color_only" or not self.use_appearance:
-                if not self.want:
-                    return True
-                # 无外观记忆：只按当前检测是否匹配指令（后续由策略选最近）
-                return tr.det is not None and (
-                    tr.upper == self.want.get("upper") or
-                    tr.lower == self.want.get("lower")) if False else True
-            if not self.want:
-                return True
-            return (tr.upper == self.want.get("upper") and
-                    tr.lower == self.want.get("lower"))
-
-        candidates = []
-        for tid, tr in self.tracks.items():
-            if not _ok(tid, tr):
-                continue
-            # 选人优先看「当前可见且匹配」的检测
-            if tr.det is None:
-                continue
-            score = 0.0
-            if self.use_appearance and self.want:
-                score += 3.0 * _app_match(tr.det, self.want)
-            if self.selection_mode == "nearest":
-                score = -float(np.linalg.norm(tr.xy - np.asarray(pose_xy, float)))
-            else:
-                score -= 0.25 * float(np.linalg.norm(tr.xy - np.asarray(pose_xy, float)))
-            # 与既有目标连续性（记忆）奖励
-            if self.target_id in self.tracks:
-                old = self.tracks[self.target_id]
-                if self.use_memory:
-                    score -= 0.5 * float(np.linalg.norm(tr.xy - old.xy))
-            candidates.append((score, tid))
-        candidates.sort(reverse=True)
+        candidates = self._candidates(pose_xy)
 
         # 当前目标仍可见且匹配 → 保持（迟滞）
         cur = self.tracks.get(self.target_id) if self.target_id is not None else None
@@ -633,6 +651,365 @@ class VlogTargetTracker:
         if tr is not None and tr.det is not None and tr.misses == 0:
             return tr.det
         return None
+
+
+# ================================================================ 外部方法对比臂
+# 以下四个类只用于**对比实验**，不参与主方法（vlog_full）的任何路径。
+# 统一披露：这是「同类机制的可比实现」，不是原论文的逐行复刻——
+# 关联用图像包围盒 IoU、状态用匀速卡尔曼、置信度用检测像素数代理，
+# 三处简化都写在各类的 docstring 里，论文表格须标注为「…式」。
+
+def _bbox_iou(a, b):
+    """两个 `(c0, r0, c1, r1)` 半开区间的交并比。"""
+    if a is None or b is None:
+        return 0.0
+    ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+    ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    iw, ih = max(0, ix1 - ix0), max(0, iy1 - iy0)
+    inter = float(iw * ih)
+    if inter <= 0:
+        return 0.0
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / max(ua, 1e-9)
+
+
+class _KalmanXY:
+    """4 维匀速卡尔曼（位置 + 速度），纯 numpy 实现。
+
+    选它的理由：SORT/ByteTrack 的预测步都是匀速模型；不引 `filterpy`
+    这类额外依赖，便于在任何机器上复现。
+    """
+
+    def __init__(self, xy, dt, q=0.02, r=0.08):
+        self.dt = float(dt)
+        self.x = np.array([float(xy[0]), float(xy[1]), 0.0, 0.0], float)
+        self.P = np.eye(4) * 0.5
+        self.q, self.r = float(q), float(r)
+
+    def predict(self):
+        dt = self.dt
+        F = np.array([[1, 0, dt, 0], [0, 1, 0, dt],
+                      [0, 0, 1, 0], [0, 0, 0, 1]], float)
+        self.x = F @ self.x
+        self.P = F @ self.P @ F.T + np.eye(4) * self.q
+        return self.x[:2].copy()
+
+    def update(self, z):
+        H = np.array([[1, 0, 0, 0], [0, 1, 0, 0]], float)
+        y = np.asarray(z, float) - H @ self.x
+        S = H @ self.P @ H.T + np.eye(2) * self.r
+        K = self.P @ H.T @ np.linalg.inv(S)
+        self.x = self.x + K @ y
+        self.P = (np.eye(4) - K @ H) @ self.P
+        return self.x[:2].copy(), self.x[2:4].copy()
+
+
+class _EvidenceGrid:
+    """12 方位 × 4 距离的证据网格（与 `perception.PolarBEV` 同构，按 Vlog 属性匹配）。
+
+    与主方法记忆槽的区别：不存单点世界坐标，而存**带衰减的方向证据分布**，
+    重捕获时用「证据峰方向」给候选打分，而不是用单一预测点。
+    """
+
+    N_A, N_R = 12, 4
+
+    def __init__(self, decay=0.97, max_range=7.0):
+        self.decay = float(decay)
+        self.max_range = float(max_range)
+        self.g = np.zeros((self.N_R, self.N_A), float)
+
+    def step(self):
+        self.g *= self.decay
+
+    def add(self, bearing_world, dist, s=0.6):
+        ai = int(round((float(bearing_world) + np.pi) / (2 * np.pi) * self.N_A)) % self.N_A
+        ri = int(min(self.N_R - 1, max(0, round(float(dist) / self.max_range * self.N_R))))
+        self.g[ri, ai] = min(1.0, self.g[ri, ai] + s)
+
+    def peak_bearing(self):
+        if float(self.g.max()) < 0.15:
+            return None
+        ri, ai = np.unravel_index(int(np.argmax(self.g)), self.g.shape)
+        return float((ai + 0.5) / self.N_A * 2 * np.pi - np.pi)
+
+
+class KfMemTracker(VlogTargetTracker):
+    """**卡尔曼记忆**对比臂：把「世界坐标指数平滑槽」换成匀速卡尔曼滤波。
+
+    其余部分（外观匹配、迟滞、切换逻辑）与主方法完全相同，唯一差别是
+    记忆状态的估计方式——用来回答「记忆的增益是不是只来自平滑」。
+    """
+
+    def __init__(self, **kw):
+        kw.setdefault("use_memory", True)
+        kw.setdefault("use_motion", True)
+        super().__init__(**kw)
+
+    def _predict_track(self, tr):
+        tr.misses += 1
+        if tr.kf is None:
+            return
+        tr.xy = tr.kf.predict()
+        tr.vel = tr.kf.x[2:4].copy()
+
+    def _absorb_detection(self, tr, d):
+        if tr.kf is None:
+            tr.kf = _KalmanXY(d.ctrl_xy, self.dt)
+            tr.xy = d.ctrl_xy.copy()
+            tr.vel = np.zeros(2)
+            return
+        tr.xy, tr.vel = tr.kf.update(d.ctrl_xy)
+
+
+class HybridMemTracker(VlogTargetTracker):
+    """**E27 组合臂**：选人（谁）用 `vlog_full` 的路径，状态（在哪/多快）用卡尔曼。
+
+    由 E25 的互补结论派生：occl 下 full 认对率 0.710 但认对时 FrontTCR 只有 0.080
+    （平滑记忆跟随慢），kf_mem 认对率 0.295 但认对时 0.303（卡尔曼状态更跟手）。
+    本臂把两件事分工：
+      · 选人 / 关联门限 / 候选打分 / 迟滞切换 → 一律沿用 `vlog_full`（`tr.xy`）；
+      · 对外输出的 `xy`/`vel`（策略的朝向估计、重捕获目标、上报位置）→ 卡尔曼状态。
+    这样不改主方法的任何判定，只多维护一路与 `kf_mem` 同参的卡尔曼状态。
+    """
+
+    def __init__(self, **kw):
+        kw.setdefault("use_memory", True)
+        kw.setdefault("use_motion", True)
+        super().__init__(**kw)
+
+    def _predict_track(self, tr):
+        super()._predict_track(tr)        # full：常速度外推（保持选人路径不变）
+        if tr.kf is not None:
+            tr.kf.predict()               # 并行卡尔曼：预测步
+
+    def _absorb_detection(self, tr, d):
+        super()._absorb_detection(tr, d)  # full：世界坐标指数平滑（供选人）
+        if tr.kf is None:                 # 并行卡尔曼：观测更新步
+            tr.kf = _KalmanXY(d.ctrl_xy, self.dt)
+        else:
+            tr.kf.update(d.ctrl_xy)
+
+    def selected(self):
+        out = super().selected()
+        if out is None:
+            return out
+        tr = self.tracks.get(self.target_id) if self.target_id is not None else None
+        if tr is not None and tr.kf is not None:
+            out["xy"] = tr.kf.x[:2].copy()
+            out["vel"] = tr.kf.x[2:4].copy()
+        return out
+
+
+class BevMemTracker(VlogTargetTracker):
+    """**BEV 证据图记忆**对比臂：记忆用方向证据分布，选人时按证据峰方向偏置。
+
+    与 `KfMemTracker` 的区别：卡尔曼给「一个点」，证据图给「一个分布」；
+    用来检验「分布比单点更能告诉模型何时该信记忆」这一假设（对应 E15）。
+    """
+
+    def __init__(self, **kw):
+        kw.setdefault("use_memory", True)
+        super().__init__(**kw)
+        self.bev = _EvidenceGrid()
+        self._theta = 0.0
+
+    def update(self, dets, pose_xy, pose_theta, dt=None):
+        self._theta = float(pose_theta)
+        self.bev.step()
+        return super().update(dets, pose_xy, pose_theta, dt)
+
+    def _absorb_detection(self, tr, d):
+        super()._absorb_detection(tr, d)
+        if self.want and _app_match(d, self.want) >= 0.5:
+            self.bev.add(self._theta + float(d.bearing), float(d.dist))
+
+    def _ok(self, tr):
+        """准入放宽到「上装或下装任一匹配」——同色干扰也会进入候选，
+        由证据图方向去分辨（这正是 BEV 记忆要承担的判别职责）。"""
+        if not self.want:
+            return True
+        hit = 0
+        if tr.upper == self.want.get("upper"):
+            hit += 1
+        if tr.lower == self.want.get("lower"):
+            hit += 1
+        return hit >= 1
+
+    def _candidates(self, pose_xy):
+        p0 = np.asarray(pose_xy, float)
+        out = []
+        for tid, tr in self.tracks.items():
+            if tr.det is None or not self._ok(tr):
+                continue
+            app = _app_match(tr.det, self.want) if self.want else 1.0
+            if app < 0.5:
+                continue
+            score = 2.0 * app - 0.25 * float(np.linalg.norm(tr.xy - p0))
+            score += self._selection_bonus(tr, pose_xy)
+            if self.target_id in self.tracks:
+                score -= 0.5 * float(np.linalg.norm(
+                    tr.xy - self.tracks[self.target_id].xy))
+            out.append((score, tid))
+        out.sort(reverse=True)
+        return out
+
+    def _selection_bonus(self, tr, pose_xy):
+        peak = self.bev.peak_bearing()
+        if peak is None or tr.det is None:
+            return 0.0
+        v = np.asarray(tr.xy, float) - np.asarray(pose_xy, float)
+        a = float(np.arctan2(v[1], v[0]))
+        diff = abs((a - peak + np.pi) % (2 * np.pi) - np.pi)
+        return -1.2 * diff / np.pi
+
+
+class ExternalStyleTracker(VlogTargetTracker):
+    """**SORT 式 / ByteTrack 式**外部跟踪器对比臂。
+
+    - `style="sort"`：卡尔曼预测世界坐标，图像包围盒 **IoU + 匈牙利**关联；
+      目标**只在首次锁定时用一次外观**，之后仅靠运动关联维持（经典跟踪器
+      没有外观重识别，这正是它在本任务上的预期短板）。
+    - `style="bytetrack"`：同样的关联，但**分两阶段**——先关联高置信检测，
+      再用剩余轨迹关联低置信检测（原方法用检测分数，这里用检测像素数
+      `n_px` 作为置信度代理，属简化）。
+
+    ⚠️ 简化披露：预测框直接沿用上一帧检测框（未做图像域卡尔曼），
+    因此 IoU 门限比原论文宽松；门槛值 `iou_gate` 在 `__init__` 里可调。
+    """
+
+    def __init__(self, style="sort", iou_gate=0.10, rebind_after=3.0, **kw):
+        kw.setdefault("use_memory", True)
+        kw.setdefault("use_appearance", True)
+        kw["selection_mode"] = style
+        super().__init__(**kw)
+        self.style = str(style)
+        self.iou_gate = float(iou_gate)
+        self.rebind_after = float(rebind_after)
+
+    def update(self, dets, pose_xy, pose_theta, dt=None):
+        from scipy.optimize import linear_sum_assignment
+
+        self.t += float(self.dt if dt is None else dt)
+        dets = list(dets)
+        for d in dets:
+            if d.ctrl_xy is None:
+                d.ctrl_xy = np.array([
+                    pose_xy[0] + d.dist * np.cos(pose_theta + d.bearing),
+                    pose_xy[1] + d.dist * np.sin(pose_theta + d.bearing)], dtype=float)
+
+        # 1) 预测
+        alive = {}
+        for tid, tr in self.tracks.items():
+            tr.misses += 1
+            if tr.kf is not None:
+                tr.xy = tr.kf.predict()
+                tr.vel = tr.kf.x[2:4].copy()
+            else:
+                tr.xy = tr.xy + tr.vel * self.dt
+            alive[tid] = tr
+        tids = list(alive)
+
+        # 2) IoU 关联（可两阶段）
+        iou = np.zeros((len(dets), len(tids)), float)
+        for i, d in enumerate(dets):
+            for j, tid in enumerate(tids):
+                iou[i, j] = _bbox_iou(d.bbox, alive[tid].bbox)
+
+        matched, used_d, used_t = {}, set(), set()
+
+        def _assoc(rows, cols):
+            if not rows or not cols:
+                return
+            sub = iou[np.ix_(rows, cols)]
+            r, c = linear_sum_assignment(-sub)
+            for a, b in zip(r, c):
+                if sub[a, b] < self.iou_gate:
+                    continue
+                i, j = rows[a], cols[b]
+                matched[i] = tids[j]
+                used_d.add(i)
+                used_t.add(j)
+
+        if self.style == "bytetrack" and dets:
+            conf = np.array([float(getattr(d, "n_px", 0)) for d in dets])
+            thr = float(np.median(conf))
+            high = [i for i, c in enumerate(conf) if c >= thr]
+            low = [i for i, c in enumerate(conf) if c < thr]
+            _assoc(high, list(range(len(tids))))
+            _assoc(low, [j for j in range(len(tids)) if j not in used_t])
+        else:
+            _assoc(list(range(len(dets))), list(range(len(tids))))
+
+        # 3) 应用匹配
+        for i, tid in matched.items():
+            d, tr = dets[i], alive[tid]
+            if tr.kf is None:
+                tr.kf = _KalmanXY(d.ctrl_xy, self.dt)
+                tr.xy = d.ctrl_xy.copy()
+            else:
+                tr.xy, tr.vel = tr.kf.update(d.ctrl_xy)
+            tr.upper, tr.lower = d.upper, d.lower
+            tr.front = d.front
+            tr.height = d.height_est
+            tr.last_seen = self.t
+            tr.hits += 1
+            tr.misses = 0
+            tr.det = d
+            tr.bbox = d.bbox
+            d.track_id = tid
+
+        # 4) 未匹配 → 新轨迹
+        for i, d in enumerate(dets):
+            if i in used_d:
+                continue
+            tid = self._next_id
+            self._next_id += 1
+            tr = _Track(tid=tid, xy=d.ctrl_xy.copy(), vel=np.zeros(2),
+                        upper=d.upper, lower=d.lower, front=d.front,
+                        last_seen=self.t, hits=1, det=d, bbox=d.bbox)
+            tr.height = d.height_est
+            alive[tid] = tr
+            d.track_id = tid
+        self.tracks = {tid: tr for tid, tr in alive.items()
+                       if (self.t - tr.last_seen) <= 30.0}
+
+        # 5) 选人：首次按外观绑定，其后只靠运动关联维持（SORT 式的核心限制）
+        cur = self.tracks.get(self.target_id) if self.target_id is not None else None
+        lost_for = self.t - self.last_seen_t
+        if cur is None or lost_for >= self.rebind_after:
+            best, best_score = None, -1e9
+            for tid, tr in self.tracks.items():
+                if tr.det is None or tr.misses != 0:
+                    continue
+                sc = 3.0 * _app_match(tr.det, self.want) if self.want else 1.0
+                sc -= 0.25 * float(np.linalg.norm(tr.xy - np.asarray(pose_xy, float)))
+                if sc > best_score:
+                    best_score, best = sc, tid
+            if best is not None and best != self.target_id:
+                if self.target_id is not None:
+                    self.switch_count += 1
+                self.target_id = best
+        if self.target_id is not None and self.target_id in self.tracks:
+            sel = self.tracks[self.target_id]
+            self.last_sel = sel
+            if sel.det is not None and sel.misses == 0:
+                self.last_seen_t = self.t
+        return self.selected()
+
+
+def make_target_tracker(mode="full", **kw):
+    """按 `selection_mode` 造跟踪器：主方法走基类，对比臂走各自实现。"""
+    if mode == "sort":
+        return ExternalStyleTracker(style="sort", **kw)
+    if mode == "bytetrack":
+        return ExternalStyleTracker(style="bytetrack", **kw)
+    if mode == "kf_mem":
+        return KfMemTracker(**kw)
+    if mode == "hybrid":
+        return HybridMemTracker(**kw)
+    if mode == "bev_mem":
+        return BevMemTracker(**kw)
+    return VlogTargetTracker(selection_mode=mode, **kw)
 
 
 def selftest(verbose: bool = True):

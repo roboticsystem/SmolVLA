@@ -1082,3 +1082,182 @@ experiments:
       （阈值0.2）b/c=93/0、62/0、56/0、168/0，p_holm=2.0e-28、4.3e-19、2.8e-17、
       5.3e-51；valid_area_frac 0.62–0.74。绝对构图通过率仍仅 0.14–0.29，受虚拟视场
       上方余量与尺度边界限制；只声称虚拟/电子平视，不声称物理云台。
+
+  # ─────────────────────────────────────────────────────────────
+  - id: E25-vlog-external
+    name: Vlog 选人-记忆的相关方法对比（SORT 式 / ByteTrack 式 / 卡尔曼记忆 / BEV 证据图）
+    status: done
+    registered: 2026-12-17
+    finished: 2026-12-17
+    protocol: v2（人物不穿模 + 脱困 + 干扰者不压走位路线；v1 与 v2 不可混用）
+    outcome:
+      crowd_FrontTCR:
+        vlog_full: 0.338
+        vlog_bev_mem: 0.336
+        vlog_kf_mem: 0.278
+        vlog_rear: 0.174
+        vlog_bytetrack: 0.124
+        vlog_sort: 0.123
+        vlog_color_only: 0.111
+        vlog_nearest: 0.111
+        vlog_oracle: 0.659
+      occl_FrontTCR:
+        vlog_kf_mem: 0.123
+        vlog_bev_mem: 0.094
+        vlog_full: 0.072
+        vlog_nearest: 0.047
+        vlog_color_only: 0.045
+        vlog_sort: 0.035
+        vlog_bytetrack: 0.035
+        vlog_rear: 0.023
+        vlog_oracle: 0.572
+      paired_vs_full:
+        crowd_sort: {delta: -0.215, p_holm: 1.7e-18}
+        crowd_bytetrack: {delta: -0.214, p_holm: 1.7e-18}
+        crowd_color_only: {delta: -0.227, p_holm: 1.5e-18}
+        crowd_nearest: {delta: -0.227, p_holm: 1.5e-18}
+        crowd_rear: {delta: -0.164, p_holm: 1.5e-18}
+        crowd_kf_mem: {delta: -0.060, p_holm: 6.4e-3}
+        crowd_bev_mem: {delta: -0.002, p_holm: 1.0}
+        occl_kf_mem: {delta: +0.051, p_holm: 1.0e-3}
+        occl_bev_mem: {delta: +0.022, p_holm: 1.0}
+      conclusion: >
+        人群下外观+时空记忆显著优于 SORT 式/ByteTrack 式（−21.5 pp）与仅颜色/最近邻（−22.7 pp）；
+        遮挡下卡尔曼记忆反而显著更好（+5.1 pp）。分解显示两者互补：full 认对率高（0.710）但
+        认对时 FrontTCR 仅 0.080，kf_mem 认对率低（0.295）但认对时 0.303。—— 由此派生 E27。
+    artifacts: [export/vlog_ext.json, export/vlog_ext.md, export/vlog_ext_pairs.md,
+                export/walk_find_decomp_v2.json, export/walk_find_decomp_v2.md]
+    motivation: >
+      评审意见「对比实验不够，只有基线对比」：E22–E24 的七个臂全部是本方法
+      自身的消融（front/rear、color_only/nearest/full），缺少相关工作实现。
+      本实验在**同一场景、同一种子集、同一判据**下补四个同类机制的可比实现，
+      回答「外观+时空记忆相对经典跟踪器/经典状态估计/证据图记忆是否更好」。
+    variables:
+      policy: [vlog_full, vlog_sort, vlog_bytetrack, vlog_kf_mem, vlog_bev_mem,
+               vlog_color_only, vlog_nearest, vlog_oracle]
+      scenario: [vlog_crowd, vlog_occl]
+      fixed: {episodes: 200, seed_base: 5000, stride: 19, max_steps: 600,
+              camera_augment: 0.25, want_dist: 3.25}
+    arm_notes: >
+      · vlog_sort（SORT 式）：匀速卡尔曼预测 + 图像包围盒 IoU 匈牙利关联；
+        目标只在首次锁定时用一次外观，之后仅靠运动关联维持（经典跟踪器无 ReID）。
+      · vlog_bytetrack（ByteTrack 式）：同关联，但两阶段——高置信先关联、
+        低置信二次关联；置信度用检测像素数 n_px 代理（原方法用检测分数，属简化）。
+      · vlog_kf_mem：记忆槽由「世界坐标指数平滑」换成匀速卡尔曼，其余同 vlog_full。
+      · vlog_bev_mem：记忆换成 12×4 方向证据图；候选准入放宽到「上/下装任一匹配」，
+        由证据峰方向去分辨同色干扰（承担判别职责）。
+      · 以上均为「同类机制的可比实现」，非原论文逐行复刻，表格须标注「…式」。
+    endpoints:
+      primary: [FrontTCR]
+      secondary: [wrong_sel_rate, switches, init_sel_correct, n_collide,
+                  composition_pass_rate, vis_rate]
+    analysis: >
+      同回合配对（按 seed 对齐）+ 精确 McNemar + 配对 bootstrap 4000 + 族内 Holm
+      （m = 4，四臂各 vs vlog_full）；同时报 wrong_sel/switches 的均值差。
+    decision: >
+      任一外部臂显著优于 vlog_full → 本方法记忆/选人设计不成立，改写主线；
+      主方法显著更优 → 作为「外观+时空记忆优于经典跟踪器/单点状态估计」的证据；
+      无显著差异 → 如实报告「经典方法在该场景已足够」，并收窄声称范围。
+    artifacts: [export/vlog_ext.json, export/vlog_ext.md, export/vlog_ext_pairs.md]
+
+  - id: E26-vlog-idloss
+    name: 「找对」监督辅助损失（目标身份一致性，预登记不执行）
+    status: registered
+    registered: 2026-12-17
+    motivation: >
+      评审意见要求说明「损失函数怎么改、为什么能解释走错/找对」。现有损失侧改动
+      只有 IDAS（L = L_flow + λ·L_idas），且在主任务上为阴性：idas_v2 20.0% vs
+      none 21.7%（p=0.163），与随机对照 random_ctrl p=1.000（b=15, c=14）——
+      即「多一项辅助损失只相当于正则」。本实验登记一个**直接对应「找对」**的
+      监督项，用来把「选对人」变成可优化的目标，而不是靠推理期规则兜。
+    hypothesis: >
+      在 SmolVLA 微调中加入目标身份一致性辅助损失
+      `L = L_flow + λ1·L_idas + λ2·L_id`（L_id 为「当前帧检测是否指令目标」的
+      二分类/对比项，训练期用仿真真值 ID 生成标签、评测期不用真值），
+      可在多人/遮挡场景下降低误锁率并提升 FrontTCR；对单人场景应无显著收益。
+    variables:
+      arm: [none, idas_v2, idlas(λ2=0.1), idlas(λ2=0.3)]
+      fixed: {steps: 10000, batch: 8, lr: 1e-4, chunk: 50, lora_r: 8,
+              train_seed: 2026, data: nav_detf.h5 + 仿真真值 ID 标签}
+    endpoints:
+      primary: [SR（200 回合，seed 9000+37·ep，calib）]
+      secondary: [wrong-lock 率、FrontTCR（Vlog 场景迁移）、动作误差]
+    analysis: 同回合配对 McNemar + Holm（m=2，vs none 与 vs idas_v2）
+    decision: >
+      SR 显著高于 none 且优于 random-label 对照 → 登记为损失侧主贡献；
+      无差异 → 与 IDAS 同样归入「辅助损失在本任务不奏效」，不改主线。
+    note: >
+      需重训，本阶段（2026-12-17）**不执行**；仅在毕业答辩前时间允许时启动。
+
+  - id: E27-vlog-hybrid-mem
+    name: 组合臂：外观绑定选人 + 卡尔曼记忆（由 E25 的互补结论派生）
+    status: done
+    registered: 2026-12-17
+    finished: 2026-12-17
+    protocol: v2（同 E25：人物不穿模 + 脱困 + 干扰者不压走位路线）
+    outcome:
+      FrontTCR: {crowd: {vlog_full: 0.338, vlog_hybrid: 0.162, vlog_kf_mem: 0.278},
+                 occl: {vlog_full: 0.072, vlog_hybrid: 0.217, vlog_kf_mem: 0.123}}
+      paired: {crowd_hybrid_vs_full: {delta: -0.176, p_holm: 5.3e-13},
+               crowd_hybrid_vs_kf_mem: {delta: -0.116, p_holm: 4.2e-7},
+               occl_hybrid_vs_full: {delta: +0.145, p_holm: 8.9e-16},
+               occl_hybrid_vs_kf_mem: {delta: +0.094, p_holm: 1.2e-6}}
+      decomp: >
+        crowd：hybrid P(找对)=0.960（full 0.970），但 E[FrontTCR|找对]=0.163（full 0.344）
+        → 掉在「走对」；occl：hybrid P(找对)=0.345（full 0.710），但 E[FrontTCR|找对]=0.497
+        （full 0.080、kf_mem 0.303）→ 赢在「走对」。10 种子模式统计：crowd 下 hybrid 仅
+        13% 时间处于 front 模式（full 40%），主要卡在 relocate_mem（KF 匀速外推在拐弯/停步
+        后漂移）；occl 下相反（front 23% vs 7%）。
+      decision: >
+        触发预注册决策规则第二条（只在 occl 更好但 crowd 变差）→ 保留 vlog_full 为主线，
+        vlog_hybrid 仅为遮挡条件的记录性可选分支，不并入主线（部署时无法预知遮挡状态，
+        且 crowd −17.6 pp 显著且常见）。结论：两套状态无条件并行取长补短不可行，
+        若要遮挡自适应需因果可观测的切换信号（如连续丢检计数/可见率滑窗）。
+    artifacts: [export/vlog_hybrid.json, export/vlog_hybrid.md, export/vlog_hybrid_pairs.md,
+                export/walk_find_decomp_e27.json, export/walk_find_decomp_e27.md]
+    motivation: >
+      E25 显示两个因子在两种场景下互换：人群下 vlog_full（外观+平滑记忆）更好，
+      遮挡下 vlog_kf_mem（卡尔曼记忆）显著更好（+5.1 pp, p_holm 1.0e-3）。
+      分解证据：遮挡下 full 认对率 0.710 但认对时 FrontTCR 只有 0.080；
+      kf_mem 认对率 0.295 但认对时 0.303。假设「认人交给外观、预测交给卡尔曼」
+      可同时拿到两边的好处。
+    hypothesis: >
+      新臂 vlog_hybrid：选人沿用 vlog_full（外观双色匹配 + 迟滞 + 切换计数），
+      记忆槽换成卡尔曼预测（同 vlog_kf_mem），在 crowd 上不低于 full、
+      在 occl 上显著优于 full，且 wrong_sel 不高于 full。
+    variables:
+      arm: [vlog_full, vlog_kf_mem, vlog_hybrid]
+      scenario: [vlog_crowd, vlog_occl]
+      fixed: {episodes: 200, seed_base: 5000, stride: 19, max_steps: 600,
+              camera_augment: 0.25, want_dist: 3.25}
+    endpoints:
+      primary: [FrontTCR]
+      secondary: [wrong_sel_rate, switches, init_sel_correct, n_collide]
+    analysis: >
+      同回合配对 McNemar + Holm（m=2：hybrid vs full、hybrid vs kf_mem），
+      并用 walk_find_decomp 复核 P(找对)/E[FrontTCR|找对] 两因子是否同时改善。
+    decision: >
+      crowd 与 occl 同时不劣于 full 且 occl 显著更好 → 作为 Vlog 选人-记忆的定稿方案；
+      只在 occl 更好但 crowd 变差 → 保留 full 为主方案，hybrid 作为遮挡模式的可选分支。
+    note: 实现只需在 `make_target_tracker` 增加一个「KfMemTracker + 外观选择」组合分支，不动判据。
+
+  - id: E25b-nav-arms
+    name: 导航基准的相关方法同口径对比（规划 / 视觉伺服 / 规则）
+    status: done
+    registered: 2026-12-17
+    finished: 2026-12-17
+    protocol: >
+      与 E20 完全一致：calib 单房间、ep_base=9000、stride=37、max_steps=200、n=200；
+      `sweep_det` 复算 29.5% 与 E20 记录一致（口径可复现）。
+    outcome:
+      geodesic: {SR: 0.980, SPL: 0.980, NE_m: 0.70, note: 用真值目标，规划上界}
+      astar: {SR: 0.545, SPL: 0.545, NE_m: 1.63, note: 用真值目标}
+      reactive: {SR: 0.430, SPL: 0.413, NE_m: 1.77, note: 视觉伺服，可部署}
+      sweep_det: {SR: 0.295, SPL: 0.278, NE_m: 2.36, note: 强规则，可部署}
+      hier: {SR: 0.150, SPL: 0.143, NE_m: 2.45, note: 规则分层，零特权}
+      hier_vla: {SR: 0.260, note: E20 口径，需模型服务}
+    conclusion: >
+      单房间接近基准对纯视觉伺服有利（reactive 43.0% > hier_vla 26.0%），本方法在该基准上
+      不占优，必须如实报告；证明本方法需用遮挡/出视野/多人场景（E22–E25、E11/E12），
+      且以「找对」类指标与跨指令泛化为主证据。
+    artifacts: [export/e25_nav_arms.json]
